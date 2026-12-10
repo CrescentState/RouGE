@@ -2,6 +2,7 @@ import json
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from classifier import classify
+from classifier import aggregate as aggregate_module
 from classifier.segment import segment
 
 def test_simple():
@@ -90,3 +91,110 @@ def test_url_colon_does_not_split_instruction():
     assert segment("visit http://example.com for details") == [
         "visit http://example.com for details"
     ]
+
+def test_leading_connector_stripped_after_sentence_split():
+    assert segment("Extract the table totals; moreover, write a SQL query") == [
+        "Extract the table totals;",
+        "write a SQL query",
+    ]
+
+
+def test_comma_before_task_verb_splits_deliverables():
+    assert segment(
+        "Extract all email addresses from the logs, write a script that "
+        "validates them, and summarize what you found."
+    ) == [
+        "Extract all email addresses from the logs",
+        "write a script that validates them",
+        "summarize what you found.",
+    ]
+
+
+def test_comma_inside_list_or_subordinate_clause_does_not_split():
+    assert segment("Write a function that parses, validates, and stores records.") == [
+        "Write a function that parses, validates, and stores records."
+    ]
+    assert segment("Create a tool that can sort, filter, and map the records.") == [
+        "Create a tool that can sort, filter, and map the records."
+    ]
+
+def test_mixed_table_totals_and_sql_query():
+    r = classify("Extract the table totals; moreover, write a SQL query that reproduces them.")
+    assert [clause.task_type for clause in r.clauses] == [
+        "extraction",
+        "code_generation",
+    ]
+    assert r.aggregate_label == "mixed_intent"
+
+
+def test_classify_embeds_clauses_in_one_batch(monkeypatch):
+    calls = []
+    fake_bank = {
+        "summarization": [("sum", [1.0, 0.0])],
+        "extraction": [("ext", [0.0, 1.0])],
+    }
+    monkeypatch.setattr(aggregate_module, "_load_bank", lambda: fake_bank)
+    monkeypatch.setattr(aggregate_module, "get_backend", lambda: "minilm")
+
+    def fake_embed_many(texts):
+        calls.append(list(texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(aggregate_module, "embed_many", fake_embed_many)
+
+    result = aggregate_module.classify("First clause here. Second clause here.")
+
+    assert len(calls) == 1
+    assert len(calls[0]) == 2
+    assert [clause.task_type for clause in result.clauses] == [
+        "summarization",
+        "summarization",
+    ]
+
+
+def test_bank_vectors_cached_and_reused(monkeypatch, tmp_path):
+    bank_file = tmp_path / "prototype_bank.json"
+    bank_file.write_text(
+        json.dumps(
+            {
+                "summarization": ["summarize this text", "give a short summary"],
+                "extraction": ["extract the dates", "list the names"],
+            }
+        )
+    )
+    monkeypatch.setattr(aggregate_module, "_BANK_PATH", bank_file)
+    monkeypatch.setattr(
+        aggregate_module, "_VECTORS_PATH", tmp_path / "prototype_vectors.json"
+    )
+    monkeypatch.setattr(aggregate_module, "_BANK", None)
+    calls = []
+    monkeypatch.setattr(
+        aggregate_module,
+        "embed_many",
+        lambda texts: (calls.append(list(texts)), [[float(len(t)), 0.0] for t in texts])[1],
+    )
+    monkeypatch.setattr(
+        aggregate_module, "embed", lambda text: [float(len(text)), 0.0]
+    )
+
+    first = aggregate_module._load_bank()
+    assert calls  # cache miss encodes
+    encoded_calls = len(calls)
+
+    monkeypatch.setattr(aggregate_module, "_BANK", None)
+    second = aggregate_module._load_bank()
+    assert len(calls) == encoded_calls  # cache hit: no new encodes
+    for ttype in first:
+        assert [vec for _, vec in second[ttype]] == [vec for _, vec in first[ttype]]
+
+    bank_file.write_text(
+        json.dumps(
+            {
+                "summarization": ["summarize this text", "give a short summary"],
+                "extraction": ["extract the dates", "list the names", "find the ids"],
+            }
+        )
+    )
+    monkeypatch.setattr(aggregate_module, "_BANK", None)
+    aggregate_module._load_bank()
+    assert len(calls) > encoded_calls  # stale cache recomputes

@@ -15,6 +15,28 @@ _MINILM_DIM = 384
 
 _MODEL = None
 _MODEL_ATTEMPTED = False
+_WARMUP_COMPLETE = False
+
+
+def warm_up() -> None:
+    """Load the embedding backend and run a probe encode.
+
+    Called lazily from get_backend() so the first real classification does
+    not pay the cold model-load cost (tens of seconds on first use).
+    Idempotent; falls through silently on CPU-only boxes (hash fallback).
+    """
+    global _WARMUP_COMPLETE
+    if _WARMUP_COMPLETE:
+        return
+    _WARMUP_COMPLETE = True
+    model = _get_model()
+    if model is None:
+        return
+    try:
+        model.encode("warm-up", normalize_embeddings=True)
+    except Exception:
+        # A failed probe must not poison later real embeddings.
+        pass
 
 
 def _get_model():
@@ -24,7 +46,10 @@ def _get_model():
         _MODEL_ATTEMPTED = True
         try:
             from sentence_transformers import SentenceTransformer
-        except ImportError:
+        except (ImportError, OSError):
+            # OSError covers a blocked/unloadable torch DLL on locked-down
+            # Windows boxes: fall back to the lexical embedder instead of
+            # crashing every classify() call.
             _MODEL = None
             return _MODEL
         try:
@@ -40,7 +65,12 @@ def _get_model():
 
 
 def get_backend() -> str:
-    """Return the active embedding backend: 'minilm' or 'hash-fallback'."""
+    """Return the active embedding backend: 'minilm' or 'hash-fallback'.
+
+    Triggers lazy model load + warm-up so the first classify call is not
+    cold.
+    """
+    warm_up()
     return "minilm" if _get_model() is not None else "hash-fallback"
 
 

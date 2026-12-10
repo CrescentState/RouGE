@@ -4,6 +4,10 @@ Deliberately not a dependency parser. Handles:
   - multi-sentence prompts (implicit split on sentence boundaries)
   - coordinating connectors: "and then", "also", "additionally", ";"
 Protects against false splits where 'and' appears inside quotes/strings.
+
+Pasted source material (a LOG block, a fenced code sample, or a run of log
+lines) is split off before clause typing. It is payload/context, not an
+instruction, so it must never become a routable clause.
 """
 from __future__ import annotations
 import re
@@ -17,20 +21,156 @@ _CONNECTORS = re.compile(
 # breaking noun phrases such as "research and development". The verb list
 # covers task phrasings seen in real prompts ("point out the key points",
 # "rank the candidates", ...) that otherwise never split into clauses.
+_TASK_VERBS = (
+    "analyze|build|choose|compare|compose|continue|create|describe|"
+    "draft|explain|extract|find|fix|generate|give|identify|implement|list|outline|"
+    "pick|plan|point|prepare|provide|rank|recommend|return|rewrite|select|show|"
+    "suggest|summarize|tell|translate|write"
+)
+_TASK_VERB_SET = frozenset(_TASK_VERBS.split("|"))
 _PLAIN_AND_TASK = re.compile(
-    r"\s+and\s+(?=(?:analyze|build|choose|compare|compose|continue|create|describe|"
-    r"draft|explain|extract|find|fix|generate|give|identify|implement|list|outline|"
-    r"pick|plan|point|prepare|provide|rank|recommend|return|rewrite|select|show|"
-    r"suggest|summarize|tell|translate|write)\b)",
+    rf"\s+and\s+(?=(?:{_TASK_VERBS})\b)",
     re.IGNORECASE,
 )
+
+# A comma followed by an imperative verb is a task boundary when the text
+# before it is already an imperative task. This catches prompts that list
+# deliverables without a connector:
+#   "Extract the emails, write a script that validates them, and summarize..."
+# Noun lists ("sort, filter and map the records") and subordinate clauses
+# ("a tool that parses, validates and stores data") do not start with a task
+# verb, so they stay intact.
+_COMMA_TASK = re.compile(
+    rf",\s+(?=(?:{_TASK_VERBS})\b)",
+    re.IGNORECASE,
+)
+_FIRST_TOKEN = re.compile(r"^\s*(?:please\s+)?([a-z]+)", re.IGNORECASE)
+# Discourse ordinals do not change the imperative: "First, summarize ..." is
+# still a summarization clause. They are stripped only for the verb check so
+# the clause text itself stays verbatim.
+_LEADING_ORDINAL = re.compile(
+    r"^\s*(?:first|second|third|fourth|fifth|finally|lastly|to begin)\b[\s,;:]*(?:and\s+)?",
+    re.IGNORECASE,
+)
+
+# A labelled block ("LOG:", "OUTPUT:", ...) is payload from the label onward.
+_PAYLOAD_LABEL = re.compile(
+    r"(?im)^[ \t]*(?:logs?|log[ \t]+output|output|input|data|transcript|"
+    r"content|payload|source)[ \t]*:[ \t]*"
+)
+# Inline markers keep the instruction phrase and attach everything after the
+# colon as payload ("Summarize the text below: <data>").
+_INLINE_PAYLOAD_MARKER = re.compile(
+    r"(?i)\b(?:below|following|as\s+follows)\s*:"
+)
+_FENCED_CODE = re.compile(r"```")
+# A run of timestamped lines is source material even without a label. Lines
+# such as "2026-10-28 08:00:01 INFO ..." or "[08:00:01] ERROR ..." match.
+_LOG_LINE = re.compile(
+    r"^\s*(?:\[?\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d+)?\]?|\[?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?)\b"
+)
+PAYLOAD_MIN_LOG_LINES = 3
+
+
+def _log_run_start(prompt: str) -> int | None:
+    """Offset of the first run of PAYLOAD_MIN_LOG_LINES timestamped lines."""
+    lines = prompt.splitlines(keepends=True)
+    offsets: list[int] = []
+    offset = 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line)
+    run_start: int | None = None
+    run_length = 0
+    for index, line in enumerate(lines):
+        if _LOG_LINE.match(line):
+            if run_length == 0:
+                run_start = offsets[index]
+            run_length += 1
+            if run_length >= PAYLOAD_MIN_LOG_LINES:
+                return run_start
+        else:
+            run_start = None
+            run_length = 0
+    return None
+
+
+def split_payload(prompt: str) -> tuple[str, str]:
+    """Return ``(instructions, payload)`` for one prompt.
+
+    Payload starts at the earliest of: a labelled block, a fenced code block,
+    an inline "below:/following:" marker, or a run of timestamped log lines.
+    Everything before it remains instruction text; everything from it onward
+    is context for execution only.
+    """
+    starts: list[int] = []
+    label = _PAYLOAD_LABEL.search(prompt)
+    if label:
+        starts.append(label.start())
+    fence = _FENCED_CODE.search(prompt)
+    if fence:
+        starts.append(fence.start())
+    inline = _INLINE_PAYLOAD_MARKER.search(prompt)
+    if inline and prompt[inline.end():].strip():
+        starts.append(inline.end())
+    log_start = _log_run_start(prompt)
+    if log_start is not None:
+        starts.append(log_start)
+    if not starts:
+        return prompt, ""
+    start = min(starts)
+    instructions = prompt[:start].rstrip()
+    payload = prompt[start:].strip()
+    return instructions, payload
+
+
+def starts_with_task_verb(text: str) -> bool:
+    """True when the clause opens with an imperative from the task vocabulary."""
+    candidate = _LEADING_ORDINAL.sub("", text.strip())
+    token = _FIRST_TOKEN.match(candidate)
+    return bool(token and token.group(1).lower() in _TASK_VERB_SET)
+
+
+def _split_comma_tasks(text: str) -> list[str]:
+    """Split ', write ...' only when the preceding part starts as a task."""
+    parts: list[str] = []
+    start = 0
+    for match in _COMMA_TASK.finditer(text):
+        head = text[start : match.start()]
+        token = _FIRST_TOKEN.match(head)
+        if token and token.group(1).lower() in _TASK_VERB_SET:
+            parts.append(head)
+            start = match.end()
+    if not parts:
+        return [text]
+    parts.append(text[start:])
+    return parts
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?;])\s+")
 
 # An 'and' inside quotes or code fences must not trigger a split.
 _PROTECTED = re.compile(r'["\'].*?["\']|`[^`]*`|```.*?```', re.DOTALL)
 
-def segment(prompt: str) -> list[str]:
+# After sentence-splitting, a clause can keep a leading connector
+# ("moreover, write a SQL query...") that dilutes prototype matching.
+# Strip it: the remainder carries the task verb.
+_LEADING_CONNECTOR = re.compile(
+    r"^(?:and then|and also|also|additionally|then|besides|"
+    r"next|after that|furthermore|moreover)\b[\s,;]*",
+    re.IGNORECASE,
+)
+
+
+def _strip_leading_connector(piece: str) -> str:
+    previous = None
+    current = piece.strip()
+    while current != previous:
+        previous = current
+        current = _LEADING_CONNECTOR.sub("", current).strip()
+    return current
+
+def _segment_instructions(prompt: str) -> list[str]:
     if not prompt.strip():
         return []
     # mask protected regions so connectors inside them are invisible
@@ -52,9 +192,18 @@ def segment(prompt: str) -> list[str]:
     for sent in _SENT_SPLIT.split(masked):
         parts = []
         for explicit_part in _CONNECTORS.split(sent):
-            parts.extend(_PLAIN_AND_TASK.split(explicit_part))
-        parts = [p.strip() for p in parts if p.strip()]
-        pieces.extend(parts if parts else [sent.strip()])
+            for comma_part in _split_comma_tasks(explicit_part):
+                parts.extend(_PLAIN_AND_TASK.split(comma_part))
+        cleaned = []
+        for part in parts:
+            stripped = _strip_leading_connector(part.strip())
+            # A split before "and <verb>" leaves the preceding comma attached:
+            # "write a script that validates them," reads as an unfinished
+            # fragment to the generator, so drop the separator.
+            stripped = stripped.rstrip(" \t,")
+            if stripped:
+                cleaned.append(stripped)
+        pieces.extend(cleaned if cleaned else [sent.strip()])
 
     out = []
     for p in pieces:
@@ -62,3 +211,14 @@ def segment(prompt: str) -> list[str]:
             p = p.replace(tok, orig, 1)  # replace at most once per token
         out.append(p)
     return out
+
+
+def segment_with_payload(prompt: str) -> tuple[list[str], str]:
+    """Segment instruction clauses and return attached payload separately."""
+    instructions, payload = split_payload(prompt)
+    return _segment_instructions(instructions), payload
+
+
+def segment(prompt: str) -> list[str]:
+    """Segment only the instruction clauses; payload is not a clause."""
+    return segment_with_payload(prompt)[0]

@@ -6,7 +6,17 @@ import re
 
 import streamlit as st
 
-from benchmark import BenchmarkOutcome, latest_opposite_run, run_benchmark
+from benchmark import (
+    BenchmarkOutcome,
+    judge_pair,
+    latest_opposite_run,
+    length_profile,
+    rouge_1,
+    rouge_l,
+    run_benchmark,
+    unified_diff_text,
+    unique_terms,
+)
 from DAG.decompose import DecompNode, get_free_vram_mb
 from Setup.generation import CONTEXT_SIZE
 
@@ -162,11 +172,69 @@ def render_session_answer_comparison(
         return False
 
     st.subheader("Answer Comparison")
+
+    profile_normal = length_profile(normal.answer)
+    profile_middleware = length_profile(middleware.answer)
+    metric_cols = st.columns(4)
+    metric_cols[0].metric("Normal words", f"{profile_normal['words']}")
+    metric_cols[1].metric("Middleware words", f"{profile_middleware['words']}")
+    metric_cols[2].metric("ROUGE-1 F1", f"{rouge_1(normal.answer, middleware.answer):.2f}")
+    metric_cols[3].metric("ROUGE-L F1", f"{rouge_l(normal.answer, middleware.answer):.2f}")
+    st.caption("Overlap measures divergence, not quality: identical coverage with low "
+               "overlap means different phrasing; high overlap means the pipeline bought little.")
+
+    with st.expander("Unique terms per side"):
+        only_normal, only_middleware = unique_terms(normal.answer, middleware.answer)
+        term_cols = st.columns(2)
+        term_cols[0].markdown("**Only in Normal:** " + (", ".join(only_normal) or "—"))
+        term_cols[1].markdown("**Only in Middleware:** " + (", ".join(only_middleware) or "—"))
+
+    with st.expander("Text diff"):
+        st.code(unified_diff_text(normal.answer, middleware.answer) or "(identical)", language="diff")
+
     normal_tab, middleware_tab = st.tabs(["Normal INT8", "RouGE Middleware"])
     with normal_tab:
         st.markdown(normal.answer)
     with middleware_tab:
         st.markdown(middleware.answer)
+
+    # Layer 3: offline judge — explicit button, never in the timed path.
+    judge_key = f"judge:{outcome.prompt_hash}"
+    if st.button(
+        "Run blind offline judgment (INT8, both orders, not timed)",
+        key=f"judge-btn-{outcome.prompt_hash}",
+        help=(
+            "Two extra INT8 calls outside benchmark timing: answers are shown "
+            "without mode labels, once in each order. A win is reported only "
+            "when both orders agree. Result stays in memory only."
+        ),
+    ):
+        with st.spinner("Judging with INT8 in both answer orders..."):
+            st.session_state[judge_key] = judge_pair(
+                prompt=st.session_state.get(f"prompt:{outcome.prompt_hash}", ""),
+                normal_answer=normal.answer,
+                middleware_answer=middleware.answer,
+                prompt_hash=outcome.prompt_hash,
+            )
+    verdict = st.session_state.get(judge_key)
+    if verdict is not None:
+        if verdict.winner == "error":
+            st.error(f"Judgment failed: {verdict.error}")
+        else:
+            label = {"normal": "Normal INT8", "middleware": "RouGE Middleware", "tie": "Tie"}[verdict.winner]
+            if verdict.stable:
+                st.success(f"Offline judgment: **{label}**")
+            else:
+                st.warning(
+                    f"Offline judgment: **{label}** — order-dependent, so this "
+                    "is not credited as a reliable win."
+                )
+            if verdict.rationale:
+                st.markdown(verdict.rationale)
+            first_label = {"normal": "Normal INT8", "middleware": "RouGE Middleware"}[verdict.first]
+            st.caption(f"Answer A was {first_label} in the first ordering (both orders judged blind).")
+        st.caption("Same-model-family judge: nondeterministic — treat a single "
+                   "order-stable verdict as indicative, not final.")
     return True
 
 
@@ -184,6 +252,11 @@ def render_middleware_details(outcome: BenchmarkOutcome) -> None:
             [clause.model_dump() for clause in result.classification.clauses],
             use_container_width=True,
             hide_index=True,
+        )
+        st.caption(
+            "`base_entropy` describes execution complexity (low = a single leaf "
+            "can answer the clause), not answer quality: creative-writing and "
+            "code leaves still run on INT8 regardless of this label."
         )
 
     st.subheader("Phase 2: VRAM-Gated Decomposition")
@@ -207,9 +280,15 @@ def render_middleware_details(outcome: BenchmarkOutcome) -> None:
 
 
 st.title("RouGE Architecture: End-to-End Pipeline")
+_free_vram_mb = get_free_vram_mb()
+_vram_text = (
+    f"`{_free_vram_mb:.0f} MB`"
+    if _free_vram_mb is not None
+    else "`API unreachable`"
+)
 st.markdown(
     f"**Hardware Status:** NVIDIA GPU | "
-    f"**Free VRAM:** `{get_free_vram_mb():.0f} MB` | "
+    f"**Free VRAM:** {_vram_text} | "
     f"**Context:** `{CONTEXT_SIZE} tokens`"
 )
 st.divider()
@@ -243,6 +322,7 @@ if st.button("Execute Prompt", type="primary"):
         with st.spinner(spinner):
             outcome = run_benchmark(prompt, selected_mode)
         st.session_state["last_benchmark_outcome"] = outcome
+        st.session_state[f"prompt:{outcome.prompt_hash}"] = prompt
         stored_outcomes = st.session_state.setdefault("benchmark_outcomes", {})
         stored_outcomes[(outcome.prompt_hash, outcome.mode)] = outcome
 

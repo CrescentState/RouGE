@@ -7,3 +7,4 @@ Setup/models/
 .pytest_cache/
 .battery/
 *.log
+classifier/bank/prototype_vectors.json

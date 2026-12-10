@@ -57,10 +57,11 @@ Start the FastAPI application using **Uvicorn** from inside `Setup/`. On boot it
 > `setup_windows.bat`, then `start_rouge.bat`, from the repository root. The
 > Windows setup uses pip and does not require uv.
 
-The Windows launcher defaults to context 2048 and batch 256 on the 8 GB RTX
-5050. It performs driver/model checks and polls `/telemetry` until the API is
-ready. Override either value before launching only after the conservative
-configuration works:
+The Windows launcher defaults to context 8192 and batch 256 on the 8 GB RTX
+5050. That fits long pasted inputs (about 3,500 tokens of log plus a 1,000-token
+answer). It performs driver/model checks and polls `/telemetry` until the API is
+ready. Drop to the conservative 2048/256 only if model initialization reports a
+CUDA allocation or compute-buffer failure:
 
 ```bat
 set ROUGE_CONTEXT_SIZE=4096

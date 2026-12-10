@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -13,17 +16,25 @@ from classifier import ClassificationResult, Clause, classify, estimate_tokens
 from DAG.dag_models import DagNode
 from Setup.generation import CONTEXT_SIZE
 from DAG.decompose import (
+    DAG_PARSE_MAX_TOKENS,
+    INT4_DAG_SYSTEM_PROMPT,
     DecompNode,
     FALLBACK_MAX_TOKENS,
     FALLBACK_SYSTEM_PROMPT,
+    MIXED_MAX_CHILDREN,
+    PARSE_OVERHEAD_TOKENS,
     GenerationResult,
     TokenCountResult,
     count_int8_tokens,
     decompose,
+    deterministic_clause_plan,
     generate_int4,
     generate_int8,
+    needs_further_decomposition,
     new_attempt_tracker,
 )
+
+logger = logging.getLogger(__name__)
 
 
 SYNTHESIS_SYSTEM_PROMPT = (
@@ -32,7 +43,10 @@ SYNTHESIS_SYSTEM_PROMPT = (
     "self-contained answer. Preserve requested primary artifacts such as stories, code, "
     "letters, or plans in full; do not replace them with a description or summary. "
     "Reproduce concrete lists, names, and numbers from the task results verbatim; "
-    "never drop a requested list while keeping only its commentary. Then "
+    "never drop a requested list while keeping only its commentary. Give each task "
+    "result its own clearly headed section and reproduce long artifacts in full: "
+    "the final answer must preserve the substance of every task result, not "
+    "compress them away. Then "
     "include requested analysis, key points, and practical actions in clearly separated "
     "sections. Before finishing, verify that no requested deliverable is missing. Do not "
     "mention task routing, model precision, DAGs, or internal processing."
@@ -45,18 +59,243 @@ REDUCTION_SYSTEM_PROMPT = (
     "information or discuss internal processing."
 )
 LEAF_SYSTEM_PROMPT = (
-    "Execute only the current task while respecting the original user request. Use the "
-    "provided dependency results when the task refers to an earlier result. Produce the "
-    "actual requested artifact, not an explanation of what it would contain. Prefer "
-    "concrete specifics from the provided context over generic commentary; if a detail "
-    "is genuinely unavailable, say so once and still deliver the requested structure. "
-    "Begin directly; never announce that you will do the task later. Do not mention "
-    "routing, DAGs, nodes, dependency data, or internal processing."
+    "Execute only the current task, using the provided dependency results when the task "
+    "refers to them. Produce the actual requested artifact, not an explanation of what it "
+    "would contain. Prefer concrete specifics from the provided context over generic "
+    "commentary; if a detail is genuinely unavailable, say so once and still deliver the "
+    "requested structure. Begin directly; never announce that you will do the task later. "
+    "Do not mention routing, DAGs, nodes, dependency data, or internal processing."
 )
 
-LEAF_MAX_TOKENS = 512
+# Per-task-type directives appended to LEAF_SYSTEM_PROMPT. The generic
+# directive alone lets a 1.5B model narrate what it would do
+# ("To extract the lessons, I will focus on...") instead of delivering the
+# artifact, and it under-writes creative pieces. These add the one constraint
+# each task type actually needs.
+LEAF_TASK_DIRECTIVES = {
+    "creative_writing": (
+        " This is a creative writing task: write the complete piece with a clear "
+        "beginning, middle, and ending, using concrete detail. Aim for roughly "
+        "300-400 words when the request asks for a short piece; never stop "
+        "mid-sentence and never replace the piece with a summary or outline."
+    ),
+    "extraction": (
+        " This is an extraction task: return only the requested items as a short, "
+        "concrete list. Do not explain the method, restate the task, or describe "
+        "what you are about to do."
+    ),
+    "summarization": (
+        " This is a summarization task: return only the summary. No preamble and "
+        "no description of how you produced it."
+    ),
+    "code_generation": (
+        " This is a code generation task: return the complete runnable code in one "
+        "fenced block, followed by at most a one-line usage note. Do not return "
+        "partial snippets."
+    ),
+}
+
+
+def _leaf_system_prompt(node: DecompNode) -> str:
+    return LEAF_SYSTEM_PROMPT + LEAF_TASK_DIRECTIVES.get(node.task_type or "", "")
+
+
+# Node output is capped: leaves answer one clause, not the whole prompt, so a
+# long artifact budget only invites rambling. Creative/code need room to
+# finish the artifact (measured: stories end at 425-517 tokens; 384 truncates
+# them mid-arc). ROUGE_LEAF_TOKEN_CAPS=0 uses the full per-node budget for
+# every task type.
+LEAF_MAX_TOKENS = 384
+# Monolithic route for below-break-even prompts: two short deliverables fit in
+# 512 tokens, and the cap prevents a one-shot answer from rambling past the
+# cost of the decomposition it replaced.
+BREAKEVEN_MAX_TOKENS = 512
 FINAL_MAX_TOKENS = 1024
 INTERMEDIATE_MAX_TOKENS = 256
+# Per-task-type leaf budgets: extraction and summarization leaves rarely need
+# the full 512 (they quote or compress); creative/code get enough room to
+# finish the artifact.
+LEAF_TOKEN_CAPS = {
+    "extraction": 256,
+    "summarization": 256,
+    "creative_writing": 640,
+    "code_generation": 640,
+}
+# Safety cap on chunk-and-reduce fan-out for a single oversized task.
+MAX_REDUCTION_CHUNKS = 16
+
+
+def _switch(name: str, default_on: bool = True) -> bool:
+    """Feature switch via environment (read per call, so tests can flip it).
+
+    ROUGE_SKIP_SYNTHESIS, ROUGE_LEAF_TOKEN_CAPS, ROUGE_CHUNK_REDUCE:
+    set to 0/false/no/off to disable. Enabled by default.
+    """
+    raw = os.getenv(name)
+    if raw is None:
+        return default_on
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _leaf_max_tokens(node: DecompNode) -> int:
+    if not _switch("ROUGE_LEAF_TOKEN_CAPS"):
+        return LEAF_MAX_TOKENS
+    return LEAF_TOKEN_CAPS.get(node.task_type or "", LEAF_MAX_TOKENS)
+
+
+def _leaf_min_tokens(node: DecompNode) -> int:
+    """Optional fixed-length floors for measurement runs.
+
+    ROUGE_LEAF_MIN_TOKENS masks EOG until the leaf produced that many tokens,
+    which is how S7.1 compares parallel and sequential decode at equal work.
+    """
+    raw = os.getenv("ROUGE_LEAF_MIN_TOKENS")
+    if raw in (None, ""):
+        return 0
+    try:
+        value = max(0, int(raw))
+    except ValueError:
+        return 0
+    return min(value, _leaf_max_tokens(node))
+
+
+# Synthesis is only justified when a dependency is transformative: the
+# downstream task must combine, compare, or reshape upstream results. Merely
+# having an edge (a "then" clause, a pronoun) does not justify re-reading every
+# leaf answer through INT8 - concatenating under headers preserves them all.
+_TRANSFORMATIVE_TASK = re.compile(
+    r"\b(?:combin\w*|merg\w*|compar\w*|contrast\w*|reconcil\w*|dedup\w*|"
+    r"rank\w*|integrat\w*|unif\w*|synthesi[sz]\w*|cross[- ]referenc\w*|"
+    r"(?:turn|convert|reshape|format)\s+(?:them|it|the\s+results?|both|all)|"
+    r"into\s+(?:a\s+)?(?:single|one)\s+(?:json|table|report|object|list)|"
+    r"as\s+(?:a\s+)?(?:single|one)\s+(?:json|table|report|object)|"
+    r"final\s+(?:answer|summary|report)|overall)\b",
+    re.IGNORECASE,
+)
+
+
+def _synthesis_policy() -> str:
+    """always | never | auto.
+
+    ROUGE_SYNTHESIS_POLICY wins when set. Otherwise ROUGE_SKIP_SYNTHESIS keeps
+    its old meaning: on (default) = auto, off = always. Auto concatenates
+    additive deliverables and synthesizes only transformative dependencies.
+    """
+    raw = os.getenv("ROUGE_SYNTHESIS_POLICY", "").strip().lower()
+    if raw in {"always", "never", "auto"}:
+        return raw
+    return "auto" if _switch("ROUGE_SKIP_SYNTHESIS") else "always"
+
+
+def _node_needs_synthesis(node: DecompNode) -> bool:
+    return bool(node.dependencies) and bool(
+        _TRANSFORMATIVE_TASK.search(node.text)
+    )
+
+
+_COUNT_TRIGGER = re.compile(
+    r"\b(?:frequency|frequencies|how\s+many|count|counts|counting|number\s+of|"
+    r"tally|occurrences?)\b",
+    re.IGNORECASE,
+)
+_SEVERITY = re.compile(
+    r"\b(ERROR|WARN(?:ING)?|INFO|DEBUG|FATAL|CRITICAL)\b", re.IGNORECASE
+)
+_HTTP_STATUS = re.compile(
+    r"\b(?:HTTP(?:/\d(?:\.\d)?)?[ ]?(?:status(?:[ _]code)?)?[:= ]*|"
+    r"HTTP[/ ](?=[1-5]\d{2}\b)|status(?:[ _]code)?[:= ]+)([1-5]\d{2})\b",
+    re.IGNORECASE,
+)
+_FAILURE_MENTION = re.compile(
+    r"\b(?:fail(?:ed|ure|ures)?|error(?:s)?|exception(?:s)?)\b", re.IGNORECASE
+)
+# What a counting prompt actually asks for. Facts are only safe to reuse when
+# they cover the requested metric; incidental facts (for example a line count
+# while the user asked for HTTP status counts) must not keep a leaf on INT4.
+_STATUS_QUERY = re.compile(
+    r"\b(?:http|status(?:[ _]codes?)?|response\s+codes?|[1-5]\d{2})\b",
+    re.IGNORECASE,
+)
+_SEVERITY_QUERY = re.compile(
+    r"\b(?:severit(?:y|ies)|log\s+levels?|levels?|warnings?|infos?|"
+    r"debugs?|fatals?|criticals?|ERROR|WARN(?:ING)?|INFO|DEBUG|FATAL|"
+    r"CRITICAL)\b",
+    re.IGNORECASE,
+)
+_ERROR_QUERY = re.compile(
+    r"\b(?:errors?|fail(?:ed|ure|ures)?|exceptions?)\b",
+    re.IGNORECASE,
+)
+# Metrics the deterministic counter cannot answer, even when the sentence
+# also contains a supported word such as "errors": distinct types, unique
+# values, rates, percentages, and grouped counts.
+_UNSUPPORTED_METRIC_QUERY = re.compile(
+    r"\b(?:types?|unique|distinct|average|median|mean|percent(?:age)?|"
+    r"per\s+\w+)\b",
+    re.IGNORECASE,
+)
+
+
+def _needs_counting(text: str) -> bool:
+    return bool(_COUNT_TRIGGER.search(text))
+
+
+def _count_facts(payload: str) -> str:
+    """Deterministic counts over a payload, passed to the model as facts.
+
+    Small INT4 models are unreliable at counting repeated log events. Counting
+    here costs no GPU work and lets the low-entropy leaf keep its INT4 route.
+    """
+    if not payload.strip():
+        return ""
+    severities = Counter(match.upper() for match in _SEVERITY.findall(payload))
+    statuses = Counter(_HTTP_STATUS.findall(payload))
+    failures = len(_FAILURE_MENTION.findall(payload))
+    if not severities and not statuses and not failures:
+        return ""
+    facts = [f"payload_lines={len(payload.splitlines())}"]
+    if severities:
+        facts.append(
+            "severity_counts="
+            + json.dumps(dict(sorted(severities.items())), sort_keys=True)
+        )
+    if statuses:
+        facts.append(
+            "http_status_counts="
+            + json.dumps(dict(sorted(statuses.items())), sort_keys=True)
+        )
+    if failures:
+        facts.append(f"failure_or_error_mentions={failures}")
+    return "\n".join(facts)
+
+
+def _counting_needs_int8(node: DecompNode) -> bool:
+    """Counting tasks use INT8 unless deterministic facts cover the metric."""
+    if not _needs_counting(node.text):
+        return False
+    if not _switch("ROUGE_COUNT_FACTS"):
+        return True
+    facts = _count_facts(node.payload)
+    if not facts:
+        return True
+    if _UNSUPPORTED_METRIC_QUERY.search(node.text):
+        return True
+    status_requested = bool(_STATUS_QUERY.search(node.text))
+    severity_requested = bool(_SEVERITY_QUERY.search(node.text))
+    error_requested = bool(_ERROR_QUERY.search(node.text))
+    if not (status_requested or severity_requested or error_requested):
+        # A count of some other metric (requests, timeouts, unique users):
+        # incidental facts cannot answer it, so do not claim they can.
+        return True
+    if status_requested and "http_status_counts=" not in facts:
+        return True
+    if severity_requested and "severity_counts=" not in facts:
+        return True
+    if error_requested and "failure_or_error_mentions=" not in facts:
+        return True
+    return False
+
+
 # Single unknown-intent prompts at or below this size skip decomposition and
 # are answered directly by INT8 (e.g. greetings like "Hi there", which the
 # prototype bank cannot match and would otherwise burn an INT4 planning call
@@ -70,6 +309,17 @@ MAX_REDUCTION_ROUNDS = 8
 # does, with a per-engine lock: cross-engine leaves overlap, same-engine
 # leaves serialize on the shared llama.cpp context).
 MAX_LEAF_WORKERS = 4
+
+
+def _leaf_workers() -> int:
+    """Concurrent leaf requests; ROUGE_LEAF_WORKERS=1 forces sequential."""
+    raw = os.getenv("ROUGE_LEAF_WORKERS")
+    if raw in (None, ""):
+        return MAX_LEAF_WORKERS
+    try:
+        return max(1, min(MAX_LEAF_WORKERS, int(raw)))
+    except ValueError:
+        return MAX_LEAF_WORKERS
 
 
 class PipelineExecutionError(RuntimeError):
@@ -130,22 +380,40 @@ def _synthesis_prompt(original_prompt: str, tasks: list[TaskResult]) -> str:
 
 
 def _leaf_prompt(
-    original_prompt: str,
     node: DecompNode,
     dependency_results: list[TaskResult],
 ) -> str:
-    return json.dumps(
-        {
-            "original_prompt": original_prompt,
-            "current_task": node.text,
-            "dependency_results": [
-                {"task": task.instruction, "result": task.response}
+    """Payload for one leaf: its clause plus the results it depends on.
+
+    Plain text, not JSON: the 1.5B executor parrots JSON keys back instead of
+    doing the task ("The current task is to ...") when the instruction arrives
+    as a JSON object. Labeled plain text produces the artifact. The full
+    original prompt is deliberately not repeated here: each node already
+    carries its own grounded instruction, and resending the whole request on
+    every leaf multiplies input tokens by the leaf count.
+    """
+    parts = [f"Current task:\n{node.text}"]
+    if node.payload:
+        parts.append(f"Payload/context:\n{node.payload}")
+    if _needs_counting(node.text) and _switch("ROUGE_COUNT_FACTS"):
+        facts = _count_facts(node.payload)
+        if facts:
+            parts.append(
+                "Deterministic counts computed from the payload "
+                "(use these exact numbers, do not recount):\n"
+                + facts
+            )
+    if dependency_results:
+        parts.append(
+            "Results from earlier steps:\n"
+            + "\n".join(
+                f"- {task.instruction}: {task.response}"
                 for task in dependency_results
-            ],
-        },
-        ensure_ascii=False,
-        indent=2,
-    )
+            )
+        )
+    else:
+        parts.append("Results from earlier steps: none.")
+    return "\n\n".join(parts)
 
 
 def _results_for_dependencies(
@@ -193,6 +461,11 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(.*\S)")
 # Minimum fraction of leaf list items that must survive (verbatim substring)
 # in the synthesized answer before it is trusted over concatenation.
 SYNTHESIS_ITEM_RECALL_FLOOR = 0.5
+# Minimum final-answer length relative to total leaf length. Catches
+# condensing syntheses that keep a few terms per task but drop the substance
+# (e.g. a 300-token story reduced to a 5-line recap). Legit syntheses of
+# multi-task content rarely compress below this.
+SYNTHESIS_LENGTH_RATIO_FLOOR = 0.4
 
 
 def _leaf_list_items(tasks: list[TaskResult]) -> list[str]:
@@ -211,6 +484,72 @@ def _synthesis_kept_items(final_answer: str, items: list[str]) -> bool:
     lowered = final_answer.lower()
     kept = sum(1 for item in items if item[:60].lower() in lowered)
     return kept / len(items) >= SYNTHESIS_ITEM_RECALL_FLOOR
+
+
+# Local copy of benchmark.py's stopwords: pipeline cannot import benchmark
+# (benchmark imports pipeline — circular). Keep the two lists in sync.
+_TEXT_STOPWORDS = frozenset(
+    {
+        "the", "and", "with", "from", "that", "this", "have", "will",
+        "your", "their", "there", "which", "about", "into", "over",
+        "such", "than", "then", "them", "they", "these", "those",
+        "what", "when", "where", "while", "each", "every", "other",
+        "more", "most", "some", "very", "just", "also", "only",
+        "following", "given", "here",
+    }
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_DISTINCTIVE_TOP_N = 10
+# Tasks with fewer distinctive terms than this are skipped: too little
+# signal to judge representation (e.g. one-line answers).
+_DISTINCTIVE_MIN_TERMS = 3
+
+
+def _distinctive_terms(task: TaskResult, others: list[TaskResult]) -> list[str]:
+    """Content words unique to this task's response (length > 3)."""
+    own = Counter(
+        word
+        for word in _WORD_RE.findall(task.response.lower())
+        if len(word) > 3 and word not in _TEXT_STOPWORDS
+    )
+    other_words: set[str] = set()
+    for other in others:
+        other_words.update(
+            word
+            for word in _WORD_RE.findall(other.response.lower())
+            if len(word) > 3
+        )
+    ranked = [word for word, _ in own.most_common(_DISTINCTIVE_TOP_N * 2)
+              if word not in other_words]
+    return ranked[:_DISTINCTIVE_TOP_N]
+
+
+def _word_present(haystack_lower: str, term: str) -> bool:
+    """Substring match with word boundaries and plural tolerance.
+
+    Plain `in` matches "cat" inside "concatenate"; boundaries prevent that
+    while still matching "forest" in "forests".
+    """
+    return (
+        re.search(r"\b" + re.escape(term) + r"(?:es|s)?\b", haystack_lower)
+        is not None
+    )
+
+
+def _task_represented(
+    final_answer: str, task: TaskResult, others: list[TaskResult]
+) -> bool:
+    """True when the synthesis kept any trace of this task's substance.
+
+    A faithful synthesis almost surely reuses a name or key noun; a task
+    with zero surviving distinctive terms was dropped, however fluent the
+    final text reads.
+    """
+    distinctive = _distinctive_terms(task, others)
+    if len(distinctive) < _DISTINCTIVE_MIN_TERMS:
+        return True
+    lowered = final_answer.lower()
+    return any(_word_present(lowered, term) for term in distinctive)
 
 
 # Prompts at or below this length skip embedding entirely: there is no
@@ -266,6 +605,65 @@ def _is_untyped_prompt(classification: ClassificationResult) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class EnergyCostModel:
+    """Live J/token constants for the break-even rule.
+
+    Calibrated at startup from a short 0.1-style run (benchmark.py) instead of
+    hardcoding the old token-only threshold. Prefill and decode are separate
+    because prefill is roughly 40x cheaper per token on this hardware.
+    """
+
+    prefill_j_per_token: float = 0.015
+    decode_j_per_token: float = 0.6
+    int4_decode_j_per_token: float = 0.5
+    calibrated: bool = False
+
+
+ENERGY_MODEL = EnergyCostModel()
+
+
+def set_energy_cost_model(model: EnergyCostModel) -> None:
+    global ENERGY_MODEL
+    ENERGY_MODEL = model
+
+
+def _planner_energy_joules() -> float:
+    """Static directive prefill plus the JSON answer budget."""
+    return (
+        estimate_tokens(INT4_DAG_SYSTEM_PROMPT) * ENERGY_MODEL.prefill_j_per_token
+        + DAG_PARSE_MAX_TOKENS * ENERGY_MODEL.decode_j_per_token
+    )
+
+
+def _direct_answer_energy_joules(prompt_tokens: int) -> float:
+    """Prefill the prompt once plus a plausible monolithic answer."""
+    expected_output = min(max(prompt_tokens, 32), BREAKEVEN_MAX_TOKENS)
+    return (
+        prompt_tokens * ENERGY_MODEL.prefill_j_per_token
+        + expected_output * ENERGY_MODEL.decode_j_per_token
+    )
+
+
+def _below_parse_breakeven(root: DagNode) -> bool:
+    """True when a parse call costs more energy than the prompt is worth.
+
+    A planning call spends its static directive (INT4_DAG_SYSTEM_PROMPT) plus
+    the JSON answer budget before any leaf runs. The comparison uses live
+    J/token constants (prefill vs decode), so a calibration run can move the
+    threshold without touching this code.
+    """
+    if not _switch("ROUGE_BREAKEVEN"):
+        return False
+    if not needs_further_decomposition(root):
+        return False
+    if _switch("ROUGE_DETERMINISTIC_DAG") and deterministic_clause_plan(root.text):
+        # The split comes straight from segmentation: there is no planning
+        # call to amortize, so the parse-overhead argument does not apply.
+        return False
+    return _direct_answer_energy_joules(root.token_length) <= _planner_energy_joules()
+
+
 def _direct_answer(
     *,
     run_id: str,
@@ -277,6 +675,8 @@ def _direct_answer(
     resolved_via: str,
     note: str,
     classify_note: str,
+    max_tokens: int = FALLBACK_MAX_TOKENS,
+    system_prompt: str = FALLBACK_SYSTEM_PROMPT,
 ) -> PipelineResult:
     """Answer without decomposition using a single engine call."""
     run_generate = generate_int4 if engine == "INT4" else generate_int8
@@ -284,8 +684,8 @@ def _direct_answer(
         generation = run_generate(
             clean_prompt,
             request_id=f"{run_id}:{purpose}",
-            system_prompt=FALLBACK_SYSTEM_PROMPT,
-            max_tokens=FALLBACK_MAX_TOKENS,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
             purpose=purpose,
         )
     except Exception as exc:
@@ -338,7 +738,28 @@ def _engine_for_node(node: DecompNode) -> str:
         return "INT8"
     if node.task_type in ("creative_writing", "code_generation"):
         return "INT8"
+    if _counting_needs_int8(node):
+        # No deterministic facts (or ROUGE_COUNT_FACTS is off): a small model
+        # asked to count is a known quality failure, so escalate this leaf.
+        return "INT8"
     return "INT4"
+
+
+def _log_execution_plan(tree: DecompNode) -> None:
+    logger.info(
+        "dag_nodes=%s",
+        [
+            {
+                "node_id": node.node_id,
+                "task_type": node.task_type,
+                "intent_type": node.intent_type,
+                "resolved_via": node.resolved_via,
+                "engine": _engine_for_node(node),
+                "payload_tokens": node.payload_token_count,
+            }
+            for node in _executable_nodes(tree)
+        ],
+    )
 
 
 def _task_from_generation(
@@ -371,7 +792,127 @@ def _count_for_synthesis(prompt: str, system_prompt: str, reserve: int) -> Token
     )
 
 
+def _probe_reduction_fit(
+    task: TaskResult, response_text: str, instruction: str | None = None
+) -> bool:
+    """Does this response fit in one intermediate reduction request?
+
+    Measured against the live context window (count API), never hardcoded.
+    Chunks are probed with the longest label they can carry
+    ("part 16/16") so a passing probe always fits at batch time too.
+    """
+    probe = TaskResult(
+        node_id=task.node_id,
+        instruction=instruction if instruction is not None else task.instruction,
+        response=response_text,
+        resolved_via=task.resolved_via,
+    )
+    count = _count_for_synthesis(
+        _reduction_prompt([probe]),
+        REDUCTION_SYSTEM_PROMPT,
+        INTERMEDIATE_MAX_TOKENS,
+    )
+    return count.fits
+
+
+def _split_text(text: str) -> tuple[str, str]:
+    """Halve text on a paragraph, sentence, or character boundary.
+
+    Returns ("", "") only when unsplittable so callers can fail loudly
+    instead of looping forever.
+    """
+    text = text.strip()
+    if len(text) < 2:
+        return ("", "")
+    midpoint = len(text) // 2
+    for splitter in ("\n\n", ". ", "! ", "? "):
+        parts = text.split(splitter)
+        if len(parts) < 2:
+            continue
+        best, best_dist = 1, None
+        running = 0
+        for index in range(1, len(parts)):
+            running += len(parts[index - 1]) + len(splitter)
+            dist = abs(running - midpoint)
+            if best_dist is None or dist < best_dist:
+                best, best_dist = index, dist
+        joiner = "\n\n" if splitter == "\n\n" else splitter
+        left = joiner.join(parts[:best]).strip()
+        right = joiner.join(parts[best:]).strip()
+        if left and right:
+            return (left, right)
+    half = midpoint
+    return (text[:half].strip(), text[half:].strip())
+
+
+def _split_task(task: TaskResult) -> list[TaskResult]:
+    """Split one oversized task response into fittable chunks."""
+    worst_label = (
+        f"{task.instruction} (part {MAX_REDUCTION_CHUNKS}/{MAX_REDUCTION_CHUNKS})"
+    )
+    chunks = [task.response]
+    while True:
+        too_big = next(
+            (
+                index
+                for index, text in enumerate(chunks)
+                if text and not _probe_reduction_fit(task, text, worst_label)
+            ),
+            None,
+        )
+        if too_big is None:
+            break
+        if len(chunks) >= MAX_REDUCTION_CHUNKS:
+            raise PipelineExecutionError(
+                "synthesis",
+                f"task {task.node_id} cannot fit in an intermediate reduction request",
+            )
+        left, right = _split_text(chunks[too_big])
+        if not left or not right:
+            raise PipelineExecutionError(
+                "synthesis",
+                f"task {task.node_id} cannot fit in an intermediate reduction request",
+            )
+        chunks[too_big : too_big + 1] = [left, right]
+    total = len(chunks)
+    return [
+        TaskResult(
+            node_id=f"{task.node_id}_p{index}",
+            instruction=(
+                task.instruction if total == 1 else f"{task.instruction} (part {index + 1}/{total})"
+            ),
+            response=text,
+            resolved_via=task.resolved_via,
+            input_tokens=task.input_tokens,
+            generated_tokens=task.generated_tokens,
+            max_tokens_used=task.max_tokens_used,
+            context_size=task.context_size,
+            engine=task.engine,
+        )
+        for index, text in enumerate(chunks)
+    ]
+
+
+def _expand_oversized_tasks(tasks: list[TaskResult]) -> list[TaskResult]:
+    """Replace reduction-unfittable tasks with chunked pieces (or raise)."""
+    expanded: list[TaskResult] = []
+    for task in tasks:
+        if _probe_reduction_fit(task, task.response):
+            expanded.append(task)
+        elif not _switch("ROUGE_CHUNK_REDUCE"):
+            raise PipelineExecutionError(
+                "synthesis",
+                f"task {task.node_id} cannot fit in an intermediate reduction request",
+            )
+        else:
+            expanded.extend(_split_task(task))
+    return expanded
+
+
 def _build_reduction_batches(tasks: list[TaskResult]) -> list[list[TaskResult]]:
+    # Chunk-and-reduce: split reduction-unfittable tasks first so one long
+    # task can no longer fail the whole synthesis (or raise, switch off).
+    tasks = _expand_oversized_tasks(tasks)
     batches: list[list[TaskResult]] = []
     current: list[TaskResult] = []
 
@@ -486,12 +1027,24 @@ def _synthesize(
         rounds += 1
 
 
-def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
-    """Classify, decompose, execute, and synthesize one user prompt."""
+def run_pipeline(
+    prompt: str,
+    pipeline_id: str | None = None,
+    system_prompt: str | None = None,
+) -> PipelineResult:
+    """Classify, decompose, execute, and synthesize one user prompt.
+
+    `system_prompt` overrides the directive used by the monolithic INT8 paths
+    (trivial/untyped/break-even direct answers and the execution fallbacks), so
+    a benchmark can give Normal and Middleware the same system prompt wherever
+    the two modes are actually comparable. Leaf and synthesis directives stay
+    architecture-specific on purpose.
+    """
     clean_prompt = prompt.strip()
     if not clean_prompt:
         raise PipelineExecutionError("classification", "the prompt is empty")
 
+    direct_system_prompt = system_prompt or FALLBACK_SYSTEM_PROMPT
     run_id = pipeline_id or uuid.uuid4().hex[:12]
 
     classify_started = time.perf_counter()
@@ -511,9 +1064,21 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
         node_id="root",
         text=clean_prompt,
         intent_type=classification.aggregate_label,
-        token_length=sum(clause.token_count for clause in classification.clauses),
+        token_length=(
+            sum(clause.token_count for clause in classification.clauses)
+            + classification.payload_token_count
+        ),
+        payload=classification.payload,
+        payload_token_count=classification.payload_token_count,
     )
     root_task_type = _root_task_type(classification)
+    logger.info(
+        "pipeline_start id=%s clauses=%d payload_tokens=%d root_type=%s",
+        run_id,
+        len(classification.clauses),
+        classification.payload_token_count,
+        root_task_type,
+    )
 
     if _is_trivial_prompt(classification):
         # Greetings and other tiny out-of-bank prompts: answer directly with
@@ -532,6 +1097,7 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                 "(trivial out-of-bank prompt)."
             ),
             classify_note=classify_note,
+            system_prompt=direct_system_prompt,
         )
 
     if _is_untyped_prompt(classification):
@@ -550,6 +1116,27 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                 "(no recognized task type)."
             ),
             classify_note=classify_note,
+            system_prompt=direct_system_prompt,
+        )
+
+    if _below_parse_breakeven(root):
+        # The prompt is smaller than the planner's fixed overhead: one INT8
+        # call answers it for less than a parse would cost on its own.
+        return _direct_answer(
+            run_id=run_id,
+            clean_prompt=clean_prompt,
+            classification=classification,
+            token_length=root.token_length,
+            engine="INT8",
+            purpose="breakeven_direct",
+            resolved_via="breakeven_direct",
+            note=(
+                "Prompt served directly by INT8 without decomposition "
+                "(below the parse break-even point)."
+            ),
+            classify_note=classify_note,
+            max_tokens=BREAKEVEN_MAX_TOKENS,
+            system_prompt=direct_system_prompt,
         )
 
     warnings: list[str] = []
@@ -562,9 +1149,29 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
             pipeline_id=run_id,
             attempt_tracker=attempt_tracker,
             task_type=root_task_type,
+            clause_task_types=[clause.task_type for clause in classification.clauses],
+            clause_entropies=[clause.base_entropy for clause in classification.clauses],
+            clause_texts=[clause.text for clause in classification.clauses],
+            clause_payloads=[clause.payload for clause in classification.clauses],
+            max_children=(
+                min(
+                    max(MIXED_MAX_CHILDREN, len(classification.clauses)),
+                    MAX_EXECUTABLE_LEAVES,
+                )
+                if root_task_type == "mixed"
+                or root.intent_type == "mixed_intent"
+                else 0
+            ),
         )
     except Exception as exc:
         raise PipelineExecutionError("decomposition", str(exc)) from exc
+    _log_execution_plan(tree)
+    if tree.failure_reason:
+        logger.warning(
+            "dag_validation_or_fallback node=%s reason=%s",
+            tree.node_id,
+            tree.failure_reason,
+        )
     if attempt_tracker["capped"]:
         warnings.append(
             f"Planning budget exhausted; {len(attempt_tracker['capped'])} "
@@ -577,13 +1184,14 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
         )
     task_results: list[TaskResult] = []
     executable_nodes = _executable_nodes(tree)
+    leaf_limit_fallback = False
 
     if len(executable_nodes) > MAX_EXECUTABLE_LEAVES:
         try:
             generation = generate_int8(
                 clean_prompt,
                 request_id=f"{run_id}:leaf-limit-fallback",
-                system_prompt=FALLBACK_SYSTEM_PROMPT,
+                system_prompt=direct_system_prompt,
                 max_tokens=FALLBACK_MAX_TOKENS,
                 purpose="leaf_limit_fallback",
             )
@@ -597,6 +1205,7 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                 generation=generation,
             )
         )
+        leaf_limit_fallback = True
         warnings.append(
             f"Decomposition produced {len(executable_nodes)} leaves; "
             f"the {MAX_EXECUTABLE_LEAVES}-leaf limit triggered direct INT8 execution."
@@ -624,11 +1233,15 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                 f"{node.node_id} used INT8 fallback after: {node.failure_reason}"
             )
 
-    pending = [
-        node
-        for node in executable_nodes
-        if node.resolved_via != "int8_fallback" and not task_results
-    ]
+    pending = (
+        []
+        if leaf_limit_fallback
+        else [
+            node
+            for node in executable_nodes
+            if node.resolved_via != "int8_fallback"
+        ]
+    )
     completed: dict[str, TaskResult] = {
         task.node_id: task for task in task_results
     }
@@ -639,10 +1252,11 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
         engine = _engine_for_node(node)
         run_generate = generate_int4 if engine == "INT4" else generate_int8
         generation = run_generate(
-            _leaf_prompt(clean_prompt, node, dependency_results),
+            _leaf_prompt(node, dependency_results),
             request_id=f"{run_id}:leaf:{node.node_id}",
-            system_prompt=LEAF_SYSTEM_PROMPT,
-            max_tokens=LEAF_MAX_TOKENS,
+            system_prompt=_leaf_system_prompt(node),
+            max_tokens=_leaf_max_tokens(node),
+            min_tokens=_leaf_min_tokens(node),
             purpose="leaf",
         )
         return generation, engine
@@ -656,14 +1270,19 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                 "execution",
                 "leaf dependencies cannot be satisfied (circular or missing)",
             )
+        # Tree order, not completion order: multi-dependency prompts must read
+        # identically on every run regardless of thread finish order.
+        ordered_done = [
+            completed[node.node_id]
+            for node in executable_nodes
+            if node.node_id in completed
+        ]
         snapshots = {
-            node.node_id: _results_for_dependencies(
-                node, list(completed.values())
-            )
+            node.node_id: _results_for_dependencies(node, ordered_done)
             for node in ready
         }
         with ThreadPoolExecutor(
-            max_workers=min(MAX_LEAF_WORKERS, len(ready))
+            max_workers=min(_leaf_workers(), len(ready))
         ) as executor:
             futures = {
                 executor.submit(_run_leaf_request, node, snapshots[node.node_id]): node
@@ -685,17 +1304,71 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                 )
         pending = [node for node in pending if node.node_id not in completed]
 
-    if completed and not task_results:
+    if completed and not leaf_limit_fallback:
         # Deterministic tree order (was implicit in the old sequential loop).
-        task_results = [completed[node.node_id] for node in executable_nodes]
+        task_results = [
+            completed[node.node_id]
+            for node in executable_nodes
+            if node.node_id in completed
+        ]
 
     if not task_results:
         raise PipelineExecutionError("execution", "decomposition produced no executable tasks")
 
+    empty_tasks = [
+        task for task in task_results if not task.response.strip()
+    ]
+    if empty_tasks:
+        # An empty leaf is a failed deliverable, not something synthesis may
+        # quietly omit. Answer the full prompt on INT8 instead of stitching a
+        # partial result.
+        reason = (
+            "empty leaf response(s): "
+            + ", ".join(task.node_id for task in empty_tasks)
+        )
+        logger.warning("%s; using monolithic INT8 fallback", reason)
+        try:
+            generation = generate_int8(
+                clean_prompt,
+                request_id=f"{run_id}:empty-result-fallback",
+                system_prompt=direct_system_prompt,
+                max_tokens=FALLBACK_MAX_TOKENS,
+                purpose="empty_result_fallback",
+            )
+        except Exception as exc:
+            raise PipelineExecutionError("empty-result fallback", str(exc)) from exc
+        task_results = [
+            _task_from_generation(
+                node_id="root",
+                instruction=clean_prompt,
+                resolved_via="empty_result_fallback",
+                generation=generation,
+                engine="INT8",
+            )
+        ]
+        warnings.append(
+            f"{reason}; the full prompt was answered directly by INT8."
+        )
+
     synthesis_rounds = 0
     final_generation: GenerationResult | None = None
+    synthesis_policy = _synthesis_policy()
+    needs_synthesis = synthesis_policy == "always" or (
+        synthesis_policy == "auto"
+        and any(_node_needs_synthesis(node) for node in executable_nodes)
+    )
     if len(task_results) == 1:
         final_answer = task_results[0].response
+    elif not needs_synthesis:
+        # Additive deliverables need no synthesis: join under per-task headers
+        # with no LLM call. The rescue checks below still guard the answer.
+        final_answer = "\n\n".join(
+            f"### {task.instruction}\n{task.response}" for task in task_results
+        )
+        warnings.append(
+            "Additive deliverables joined without synthesis "
+            f"(policy={synthesis_policy})."
+        )
     else:
         try:
             final_generation, synthesis_rounds = _synthesize(
@@ -708,16 +1381,29 @@ def run_pipeline(prompt: str, pipeline_id: str | None = None) -> PipelineResult:
                     "to stay within the model context window."
                 )
             items = _leaf_list_items(task_results)
-            if not _synthesis_kept_items(final_answer, items):
-                # Synthesis dropped concrete leaf content (e.g. a requested
-                # list): concatenation preserves every deliverable with no
+            dropped_lists = not _synthesis_kept_items(final_answer, items)
+            dropped_tasks = any(
+                not _task_represented(
+                    final_answer, task,
+                    [other for other in task_results if other is not task],
+                )
+                for task in task_results
+            )
+            leaf_chars = sum(len(task.response) for task in task_results)
+            condensed = (
+                leaf_chars > 0
+                and len(final_answer) < SYNTHESIS_LENGTH_RATIO_FLOOR * leaf_chars
+            )
+            if dropped_lists or dropped_tasks or condensed:
+                # Synthesis dropped concrete leaf content (a list or a whole
+                # task): concatenation preserves every deliverable with no
                 # extra LLM call.
                 final_answer = "\n\n".join(
                     f"### {task.instruction}\n{task.response}"
                     for task in task_results
                 )
                 warnings.append(
-                    "Synthesis dropped leaf list content; concatenated leaf "
+                    "Synthesis dropped task content; concatenated leaf "
                     "answers used instead."
                 )
         except Exception as exc:

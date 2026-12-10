@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import threading
 
 import pytest
@@ -144,12 +145,16 @@ def test_multiple_leaves_are_synthesized_in_order(monkeypatch):
     )
     monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
     calls = []
+    leaf_texts = [
+        "The forest holds tall oak trees.",
+        "Rivers run to the open ocean.",
+    ]
 
     def fake_int8(prompt, **kwargs):
         calls.append((prompt, kwargs))
         if kwargs["purpose"] == "synthesis":
-            return GenerationResult(response="combined answer")
-        return GenerationResult(response=f"answer for {prompt}")
+            return GenerationResult(response="Forests hold oak trees; rivers run to the ocean.")
+        return GenerationResult(response=leaf_texts.pop(0))
 
     monkeypatch.setattr(pipeline, "generate_int8", fake_int8)
     monkeypatch.setattr(pipeline, "generate_int4", fake_int8)
@@ -159,14 +164,16 @@ def test_multiple_leaves_are_synthesized_in_order(monkeypatch):
         lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
     )
 
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     result = pipeline.run_pipeline("test prompt", pipeline_id="run2")
 
-    assert result.final_answer == "combined answer"
+    assert result.final_answer == "Forests hold oak trees; rivers run to the ocean."
     assert [call[1]["purpose"] for call in calls] == ["leaf", "leaf", "synthesis"]
     assert calls[2][0].index("first task") < calls[2][0].index("second task")
 
 
 def test_dependency_output_is_given_to_downstream_task(monkeypatch):
+    monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
     prompt = (
         "Give me a story on discipline and extract key points on it and how to "
         "implement it in our daily lives"
@@ -230,7 +237,11 @@ def test_dependency_output_is_given_to_downstream_task(monkeypatch):
         assert "Maya practiced every dawn" in generation_prompt
         assert kwargs["max_tokens"] == 1024
         assert "stories" in kwargs["system_prompt"]
-        return GenerationResult(response="Story\n...\nKey points\n...\nDaily actions\n...")
+        return GenerationResult(
+            response="Story: Maya practiced every dawn until she succeeded. "
+            "Key points: Consistency matters more than motivation. "
+            "Daily actions: Choose one habit and practice it daily."
+        )
 
     monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
     monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
@@ -369,7 +380,7 @@ def test_decompose_preserves_topological_dependencies(monkeypatch):
     )
     root = DagNode(
         node_id="root",
-        text="Write a story and extract its lessons",
+        text="Summarize the report; the appendix numbers look suspicious.",
         intent_type="mixed_intent",
         token_length=9,
     )
@@ -410,8 +421,16 @@ def test_oversized_synthesis_uses_hierarchical_reduction(monkeypatch):
         if kwargs["purpose"] == "reduction":
             return GenerationResult(response="short summary", generated_tokens=20)
         if kwargs["purpose"] == "synthesis":
-            return GenerationResult(response="bounded final answer", generated_tokens=30)
-        return GenerationResult(response=f"long answer for {prompt}", generated_tokens=500)
+            return GenerationResult(
+                response="Apples are red fruits; cars burn fuel.", generated_tokens=30
+            )
+        if sum(1 for purpose in calls if purpose == "leaf") <= 1:
+            return GenerationResult(
+                response="Apples are red fruits that grow on trees.", generated_tokens=500
+            )
+        return GenerationResult(
+            response="Cars have engines that burn fuel.", generated_tokens=500
+        )
 
     def fake_count(prompt, **kwargs):
         is_original_only = '"ordered_task_results": []' in prompt
@@ -431,9 +450,10 @@ def test_oversized_synthesis_uses_hierarchical_reduction(monkeypatch):
     monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
     monkeypatch.setattr(pipeline, "count_int8_tokens", fake_count)
 
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     result = pipeline.run_pipeline("test prompt", pipeline_id="run6")
 
-    assert result.final_answer == "bounded final answer"
+    assert result.final_answer == "Apples are red fruits; cars burn fuel."
     assert result.synthesis_rounds == 1
     assert calls == ["leaf", "leaf", "reduction", "synthesis"]
     assert "hierarchical reduction" in result.warnings[0]
@@ -621,7 +641,8 @@ def test_planning_call_uses_capped_tokens(monkeypatch):
 
     result = decompose(root, 0, root.text, pipeline_id="plancap")
 
-    assert captured["max_tokens"] == 256
+    assert captured["max_tokens"] == decompose_module.DAG_PARSE_MAX_TOKENS
+    assert captured["grammar"] == decompose_module.DAG_JSON_GRAMMAR
     assert captured["engine"] == "INT4"
     assert result.resolved_via == "decomposed"
 
@@ -687,6 +708,7 @@ def test_simple_leaf_uses_int4_and_complex_leaf_uses_int8(monkeypatch):
         lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
     )
 
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     result = pipeline.run_pipeline("test prompt", pipeline_id="engines")
 
     assert engines == ["INT4", "INT8", "INT8"]  # simple leaf, complex leaf, synthesis
@@ -824,6 +846,7 @@ def test_independent_leaves_execute_concurrently(monkeypatch):
         lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
     )
 
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     result = pipeline.run_pipeline("test prompt", pipeline_id="parallel")
 
     assert result.final_answer == "combined answer"
@@ -1048,6 +1071,7 @@ def test_synthesis_rescue_concatenates_dropped_lists(monkeypatch):
         lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
     )
 
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     result = pipeline.run_pipeline("test prompt", pipeline_id="rescue")
 
     assert "Toyota Corolla" in result.final_answer
@@ -1089,6 +1113,7 @@ def test_synthesis_kept_when_items_preserved(monkeypatch):
         lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
     )
 
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     result = pipeline.run_pipeline("test prompt", pipeline_id="kept")
 
     assert result.final_answer.startswith("Top picks:")
@@ -1102,6 +1127,37 @@ def test_synthesis_prompt_requires_verbatim_deliverables():
 
 def test_leaf_prompt_requires_concrete_specifics():
     assert "concrete specifics" in pipeline.LEAF_SYSTEM_PROMPT
+
+
+def test_leaf_system_prompt_is_task_specific():
+    from DAG.decompose import DecompNode as LeafNode
+
+    creative = pipeline._leaf_system_prompt(
+        LeafNode("n1", "write a story", "simple", 3, 1, task_type="creative_writing")
+    )
+    extraction = pipeline._leaf_system_prompt(
+        LeafNode("n2", "extract items", "simple", 3, 1, task_type="extraction")
+    )
+
+    assert "creative writing task" in creative
+    assert "300-400 words" in creative
+    assert "never stop mid-sentence" in creative
+    assert "extraction task" in extraction
+    assert "concrete list" in extraction
+    assert "creative writing task" not in extraction
+
+
+def test_creative_and_code_leaves_finish_the_artifact(monkeypatch):
+    from DAG.decompose import DecompNode as LeafNode
+
+    monkeypatch.setenv("ROUGE_LEAF_TOKEN_CAPS", "1")
+    creative = LeafNode("n1", "write a story", "simple", 3, 1, task_type="creative_writing")
+    code = LeafNode("n2", "write code", "simple", 3, 1, task_type="code_generation")
+    extraction = LeafNode("n3", "extract items", "simple", 3, 1, task_type="extraction")
+
+    assert pipeline._leaf_max_tokens(creative) == 640
+    assert pipeline._leaf_max_tokens(code) == 640
+    assert pipeline._leaf_max_tokens(extraction) == 256
 
 
 def test_ultra_short_prompt_skips_classifier(monkeypatch):
@@ -1137,3 +1193,874 @@ def test_ultra_short_prompt_skips_classifier(monkeypatch):
     assert result.task_results[0].engine == "INT4"
     assert result.classification.notes == "classifier skipped: ultra-short prompt"
     assert any("skipped" in warning for warning in result.warnings)
+
+
+def test_planner_repair_retry_succeeds(monkeypatch):
+    calls = []
+
+    def flaky_planner(node_text, node_id, request_id=None, **kwargs):
+        calls.append(request_id or "")
+        if ":repair:" in (request_id or ""):
+            return {
+                "status": 200,
+                "model": "test",
+                "clause_id": node_id,
+                "dag": {
+                    "nodes": [
+                        {
+                            "node_id": "n0",
+                            "text": "Do the thing",
+                            "intent_type": "simple",
+                            "token_length": 3,
+                            "atomic": True,
+                        }
+                    ],
+                    "edges": [],
+                },
+            }
+        return {"not": "a valid DAG response"}
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(decompose_module, "call_int4_engine", flaky_planner)
+    monkeypatch.setattr(
+        decompose_module, "classify", lambda *args, **kwargs: classification("simple")
+    )
+    tracker = decompose_module.new_attempt_tracker()
+    root = DagNode(
+        node_id="root", text="complex task", intent_type="complex", token_length=4
+    )
+
+    result = decompose(
+        root, 0, root.text, pipeline_id="repair", attempt_tracker=tracker
+    )
+
+    assert result.resolved_via == "decomposed"
+    assert len(calls) == 2
+    assert tracker["fail_streak"] == 0
+    assert tracker["used"] == 2  # initial attempt + budgeted repair call
+
+
+def test_planner_failure_falls_back_monolithically(monkeypatch):
+    plan_calls = []
+
+    def failing_planner(node_text, node_id, request_id=None, **kwargs):
+        plan_calls.append(request_id or "")
+        return {"not": "a valid DAG response"}
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(decompose_module, "call_int4_engine", failing_planner)
+    monkeypatch.setattr(
+        decompose_module, "classify", lambda *args, **kwargs: classification("simple")
+    )
+    fallback_calls = []
+
+    def fake_fallback(prompt, **kwargs):
+        fallback_calls.append((prompt, kwargs))
+        return GenerationResult(response="monolithic answer")
+
+    monkeypatch.setattr(decompose_module, "generate_int8", fake_fallback)
+    root = DagNode(
+        node_id="root",
+        text="Summarize this report; the appendix has the numbers.",
+        intent_type="mixed_intent",
+        token_length=9,
+    )
+
+    result = decompose(root, 0, root.text, pipeline_id="clausedag")
+
+    assert result.resolved_via == "int8_fallback"
+    assert result.response == "monolithic answer"
+    assert "schema validation failed" in result.failure_reason
+    assert len(fallback_calls) == 1
+    assert fallback_calls[0][0] == root.text
+    # one initial attempt + one repair attempt, then the monolithic fallback
+    assert len(plan_calls) == 2
+
+
+def test_synthesis_rescue_concatenates_dropped_task(monkeypatch):
+    """Both leaves answered, but the synthesis only reflects the second one:
+    the first task must be rescued by concatenation (no list items involved)."""
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=4,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "museum task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "quantum task", "simple", 2, 1, resolved_via="leaf"),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    leaf_texts = [
+        "The museum displays ancient pottery and coins.",
+        "Quantum computers use qubits for calculation.",
+    ]
+
+    def fake_generate(prompt, **kwargs):
+        if kwargs["purpose"] == "synthesis":
+            return GenerationResult(response="Quantum computers use qubits.")
+        return GenerationResult(response=leaf_texts.pop(0))
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
+    )
+
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
+    result = pipeline.run_pipeline("test prompt", pipeline_id="prosedrop")
+
+    assert "pottery" in result.final_answer
+    assert "qubits" in result.final_answer
+    assert any("concatenated leaf" in warning for warning in result.warnings)
+
+
+def test_telemetry_failure_returns_none_and_stays_optimistic(monkeypatch):
+    def boom(*args, **kwargs):
+        raise ConnectionError("api down")
+
+    monkeypatch.setattr(decompose_module.requests, "get", boom)
+
+    assert decompose_module.get_free_vram_mb() is None
+    assert decompose_module.has_vram_headroom(350) is True
+
+
+def test_exhausted_budget_skips_repair_call(monkeypatch):
+    plan_calls = []
+
+    def failing_planner(node_text, node_id, request_id=None, **kwargs):
+        plan_calls.append(request_id or "")
+        raise ValueError("bad plan")
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(decompose_module, "call_int4_engine", failing_planner)
+    monkeypatch.setattr(
+        decompose_module,
+        "generate_int8",
+        lambda *args, **kwargs: GenerationResult(response="fallback answer"),
+    )
+    tracker = decompose_module.new_attempt_tracker(limit=1)
+    root = DagNode(
+        node_id="root", text="complex task", intent_type="complex", token_length=4
+    )
+
+    result = decompose(
+        root, 0, root.text, pipeline_id="norepair", attempt_tracker=tracker
+    )
+
+    assert result.resolved_via == "int8_fallback"
+    assert plan_calls == ["norepair:decompose:root"]
+    assert "budget exhausted" in result.failure_reason
+
+
+def test_extract_json_payload_handles_nested_objects():
+    raw = (
+        "Here is your plan:\n```json\n"
+        '{"nodes": [{"node_id": "n0", "meta": {"priority": 1}}], "edges": []}\n'
+        "```\nDone."
+    )
+    payload = decompose_module._extract_json_payload(raw)
+    assert payload["nodes"][0]["meta"] == {"priority": 1}
+
+    with pytest.raises(json.JSONDecodeError):
+        decompose_module._extract_json_payload("no braces here")
+
+
+def test_word_present_uses_boundaries():
+    assert pipeline._word_present("forests vary", "forest") is True
+    assert pipeline._word_present("concatenate the files", "cat") is False
+    assert pipeline._word_present("classes resume monday", "class") is True
+
+
+def test_synthesis_rescue_on_condensed_final(monkeypatch):
+    """Synthesis keeps a trace of every task yet compresses two substantial
+    leaves into one thin sentence: length rescue must concatenate."""
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=4,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "orchard task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "market task", "simple", 2, 1, resolved_via="leaf"),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    leaf_texts = [
+        "The red apples grow in the orchard every spring season.",
+        "Apples are harvested in autumn and sold at markets.",
+    ]
+
+    def fake_generate(prompt, **kwargs):
+        if kwargs["purpose"] == "synthesis":
+            return GenerationResult(response="Apples: spring growth, autumn markets.")
+        return GenerationResult(response=leaf_texts.pop(0))
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
+    )
+
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
+    result = pipeline.run_pipeline("test prompt", pipeline_id="condensed")
+
+    assert "orchard" in result.final_answer
+    assert "markets" in result.final_answer
+    assert any("concatenated leaf" in warning for warning in result.warnings)
+
+
+def _two_leaf_tree(first_task_type="unknown", second_task_type="unknown"):
+    return DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=4,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "first task", "simple", 2, 1,
+                       resolved_via="leaf", task_type=first_task_type),
+            DecompNode("root_n2", "second task", "simple", 2, 1,
+                       resolved_via="leaf", task_type=second_task_type),
+        ],
+    )
+
+
+def test_skip_synthesis_joins_independent_leaves(monkeypatch):
+    monkeypatch.delenv("ROUGE_SKIP_SYNTHESIS", raising=False)
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    monkeypatch.setattr(
+        pipeline, "decompose", lambda *args, **kwargs: _two_leaf_tree()
+    )
+    calls = []
+
+    def fake_generate(prompt, **kwargs):
+        calls.append(kwargs["purpose"])
+        if kwargs["purpose"] == "synthesis":
+            raise AssertionError("independent leaves must skip synthesis")
+        return GenerationResult(response=f"answer for {prompt[:20]}")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("joined path needs no token counting")
+        ),
+    )
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="skipjoin")
+
+    assert calls == ["leaf", "leaf"]
+    assert result.synthesis_rounds == 0
+    assert result.final_generation is None
+    assert "### first task" in result.final_answer
+    assert "### second task" in result.final_answer
+    assert any("joined without synthesis" in warning for warning in result.warnings)
+
+
+def test_skip_synthesis_off_still_synthesizes(monkeypatch):
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    monkeypatch.setattr(
+        pipeline, "decompose", lambda *args, **kwargs: _two_leaf_tree()
+    )
+
+    def fake_generate(prompt, **kwargs):
+        if kwargs["purpose"] == "synthesis":
+            return GenerationResult(response="synthesized")
+        return GenerationResult(response="leaf answer")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
+    )
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="skipoff")
+
+    assert result.final_answer == "synthesized"
+    assert result.final_generation is not None
+
+
+def test_leaf_token_caps_by_task_type(monkeypatch):
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    monkeypatch.setattr(
+        pipeline, "decompose",
+        lambda *args, **kwargs: _two_leaf_tree("extraction", "code_generation"),
+    )
+    seen = {}
+
+    def fake_generate(prompt, **kwargs):
+        seen[prompt] = kwargs["max_tokens"]
+        return GenerationResult(response="ok")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+
+    pipeline.run_pipeline("test prompt", pipeline_id="caps")
+
+    ext_prompt = next(p for p in seen if "extract" in p or "first task" in p)
+    code_prompt = next(p for p in seen if p != ext_prompt)
+    assert seen[ext_prompt] == 256
+    assert seen[code_prompt] == 640
+
+
+def test_leaf_token_caps_off_uses_full_budget(monkeypatch):
+    monkeypatch.setenv("ROUGE_LEAF_TOKEN_CAPS", "0")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    monkeypatch.setattr(
+        pipeline, "decompose",
+        lambda *args, **kwargs: _two_leaf_tree("extraction", "summarization"),
+    )
+    seen = []
+
+    def fake_generate(prompt, **kwargs):
+        seen.append(kwargs["max_tokens"])
+        return GenerationResult(response="ok")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+
+    pipeline.run_pipeline("test prompt", pipeline_id="capsoff")
+
+    assert seen and all(budget == 384 for budget in seen)
+
+
+def test_dependency_context_follows_tree_order(monkeypatch):
+    """Slow first leaf must not reorder dependency context for its dependent."""
+    monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=6,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "first task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "second task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n3", "third task", "simple", 2, 1,
+                       resolved_via="leaf", dependencies=["root_n1", "root_n2"]),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    prompts = {}
+
+    def fake_generate(prompt, **kwargs):
+        if '"first task"' in prompt or "'first task'" in prompt or "first task" in prompt:
+            import time as time_module
+
+            time_module.sleep(0.3)
+        prompts[kwargs.get("request_id", "")] = prompt
+        if kwargs["purpose"] == "synthesis":
+            return GenerationResult(response="done with both tasks completed successfully")
+        return GenerationResult(response="leaf done")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 512, True),
+    )
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="deporder")
+
+    assert result.final_answer == "done with both tasks completed successfully"
+    third_prompt = prompts["deporder:leaf:root_n3"]
+    assert third_prompt.index("first task") < third_prompt.index("second task")
+
+
+def test_leaf_prompt_shares_prefix_across_leaves():
+    from DAG.decompose import DecompNode as LeafNode
+
+    first = pipeline._leaf_prompt(
+        LeafNode("n1", "first task", "simple", 2, 1, resolved_via="leaf"),
+        [],
+    )
+    second = pipeline._leaf_prompt(
+        LeafNode("n2", "second task", "simple", 2, 1, resolved_via="leaf"),
+        [],
+    )
+    # The shared header stays first in the rendered prompt (llama.cpp reuses
+    # that KV prefix); the payload itself no longer repeats the full original
+    # request.
+    assert first.startswith("Current task:\nfirst task")
+    assert second.startswith("Current task:\nsecond task")
+    for prompt in (first, second):
+        assert "original_prompt" not in prompt
+        assert prompt.index("Results from earlier steps") > prompt.index("Current task")
+
+
+def test_chunk_reduce_splits_oversized_task(monkeypatch):
+    monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=6,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "big task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "small task", "simple", 2, 1,
+                       resolved_via="leaf", dependencies=["root_n1"]),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    long_text = "word " * 400
+    synth_text = "done " * 500
+
+    def fake_generate(prompt, **kwargs):
+        if kwargs["purpose"] == "leaf":
+            return GenerationResult(response=long_text)
+        if kwargs["purpose"] == "reduction":
+            return GenerationResult(response="ok", generated_tokens=5)
+        return GenerationResult(response=synth_text)
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+
+    def fake_count(prompt, **kwargs):
+        units = len(prompt) // 4
+        fits = len(prompt) < 600
+        return TokenCountResult(
+            input_tokens=units,
+            context_size=2048,
+            safety_margin_tokens=128,
+            available_output_tokens=1400 if fits else 20,
+            reserved_output_tokens=kwargs["reserved_output_tokens"],
+            fits=fits,
+        )
+
+    monkeypatch.setattr(pipeline, "count_int8_tokens", fake_count)
+    reductions = []
+    original_generate = fake_generate
+
+    def counting_generate(prompt, **kwargs):
+        if kwargs["purpose"] == "reduction":
+            reductions.append(prompt)
+        return original_generate(prompt, **kwargs)
+
+    monkeypatch.setattr(pipeline, "generate_int8", counting_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", counting_generate)
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="chunked")
+
+    assert result.final_answer == synth_text
+    assert len(reductions) >= 2
+
+
+def test_chunk_reduce_off_raises_on_oversized_task(monkeypatch):
+    monkeypatch.setenv("ROUGE_CHUNK_REDUCE", "0")
+    task = pipeline.TaskResult("n1", "big task", "word " * 400, "leaf")
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: TokenCountResult(1900, 2048, 128, 20, 256, False),
+    )
+
+    with pytest.raises(pipeline.PipelineExecutionError, match="cannot fit"):
+        pipeline._build_reduction_batches([task])
+
+
+def test_two_clause_then_plan_is_sequential():
+    plan = decompose_module.deterministic_two_clause_plan(
+        "Summarize the incident report, then write a Python check."
+    )
+
+    assert plan == ("Summarize the incident report", "write a Python check.", True)
+
+
+def test_two_clause_also_plan_is_independent():
+    plan = decompose_module.deterministic_two_clause_plan(
+        "Summarize the incident report and also write a Python check."
+    )
+
+    assert plan == ("Summarize the incident report", "write a Python check.", False)
+
+
+def test_ambiguous_prompts_keep_the_planner():
+    # The first clause is a statement, not an imperative task, so the split is
+    # not clean enough to build a DAG without the planner.
+    assert decompose_module.deterministic_two_clause_plan(
+        "The report is long, so write a Python check."
+    ) is None
+    # More clauses than the deterministic leaf budget still needs the planner.
+    assert decompose_module.deterministic_clause_plan(
+        "Extract the actions, then rank them, then explain the ranking, "
+        "then summarize it, then write a check."
+    ) is None
+
+
+def test_three_clause_plan_links_backreferences():
+    plan = decompose_module.deterministic_clause_plan(
+        "Extract all email addresses from the logs, write a script that "
+        "validates them, and summarize what you found."
+    )
+
+    assert plan == [
+        ("Extract all email addresses from the logs", []),
+        ("write a script that validates them", [0]),
+        ("summarize what you found.", [0, 1]),
+    ]
+
+
+def test_two_clause_dag_skips_the_int4_parser(monkeypatch):
+    calls = []
+
+    def fail_planner(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("a deterministic two-clause DAG must not call the planner")
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(decompose_module, "call_int4_engine", fail_planner)
+    monkeypatch.setattr(
+        decompose_module, "classify", lambda *args, **kwargs: classification("simple")
+    )
+    root = DagNode(
+        node_id="root",
+        text="Summarize the incident report, then write a Python check.",
+        intent_type="mixed_intent",
+        token_length=12,
+    )
+
+    result = decompose(root, 0, root.text, pipeline_id="det")
+
+    assert not calls
+    assert result.resolved_via == "decomposed"
+    assert [child.text for child in result.children] == [
+        "Summarize the incident report",
+        "write a Python check.",
+    ]
+    first, second = result.children
+    assert all(child.resolved_via == "leaf" for child in result.children)
+    assert second.dependencies == [first.node_id]
+    assert first.dependencies == []
+
+
+def test_deterministic_dag_reuses_segmented_task_types(monkeypatch):
+    calls = []
+
+    def fail_classify(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError(
+            "deterministic DAG must reuse segmentation task types, not re-classify"
+        )
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(
+        decompose_module,
+        "call_int4_engine",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("planner must not run for a deterministic split")
+        ),
+    )
+    monkeypatch.setattr(decompose_module, "classify", fail_classify)
+    root = DagNode(
+        node_id="root",
+        text="Summarize the incident report, then write a Python check.",
+        intent_type="mixed_intent",
+        token_length=12,
+    )
+
+    result = decompose(
+        root,
+        0,
+        root.text,
+        pipeline_id="det-tasktypes",
+        task_type="mixed",
+        clause_task_types=["summarization", "code_generation"],
+    )
+
+    assert not calls
+    assert result.resolved_via == "decomposed"
+    assert [child.text for child in result.children] == [
+        "Summarize the incident report",
+        "write a Python check.",
+    ]
+    first, second = result.children
+    assert first.task_type == "summarization"
+    assert second.task_type == "code_generation"
+    assert second.dependencies == [first.node_id]
+    assert first.resolved_via == "leaf"
+    assert second.resolved_via == "leaf"
+
+
+def test_parallel_two_clause_dag_has_no_dependencies(monkeypatch):
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(
+        decompose_module,
+        "call_int4_engine",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("planner must not run")
+        ),
+    )
+    monkeypatch.setattr(
+        decompose_module, "classify", lambda *args, **kwargs: classification("simple")
+    )
+    root = DagNode(
+        node_id="root",
+        text="Summarize the incident report and also write a Python check.",
+        intent_type="mixed_intent",
+        token_length=12,
+    )
+
+    result = decompose(root, 0, root.text, pipeline_id="detpar")
+
+    assert all(not child.dependencies for child in result.children)
+
+
+def test_three_clause_dag_skips_the_int4_parser(monkeypatch):
+    calls = []
+
+    def fail_planner(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("a clean three-clause split must not call the planner")
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(decompose_module, "call_int4_engine", fail_planner)
+    root = DagNode(
+        node_id="root",
+        text=(
+            "Extract all email addresses from the logs, write a script that "
+            "validates them, and summarize what you found."
+        ),
+        intent_type="mixed_intent",
+        token_length=24,
+    )
+
+    result = decompose(
+        root,
+        0,
+        root.text,
+        pipeline_id="det3",
+        task_type="mixed",
+        clause_task_types=["extraction", "code_generation", "summarization"],
+    )
+
+    assert not calls
+    assert result.resolved_via == "decomposed"
+    assert [child.text for child in result.children] == [
+        "Extract all email addresses from the logs",
+        "write a script that validates them",
+        "summarize what you found.",
+    ]
+    first, second, third = result.children
+    assert [child.task_type for child in result.children] == [
+        "extraction",
+        "code_generation",
+        "summarization",
+    ]
+    assert first.dependencies == []
+    assert second.dependencies == [first.node_id]
+    assert third.dependencies == [first.node_id, second.node_id]
+    assert all(child.resolved_via == "leaf" for child in result.children)
+
+
+def test_planner_directive_is_terse():
+    prompt = decompose_module.INT4_DAG_SYSTEM_PROMPT
+
+    assert len(prompt) < 900
+    assert "few-shot" not in prompt.lower()
+    assert decompose_module.DAG_PARSE_MAX_TOKENS <= 256
+
+
+def test_dag_grammar_compiles(llama_cpp_module):
+    grammar = llama_cpp_module.LlamaGrammar.from_string(
+        decompose_module.DAG_JSON_GRAMMAR, verbose=False
+    )
+
+    assert grammar is not None
+
+
+def test_short_prompt_below_parse_breakeven_answers_monolithically(monkeypatch):
+    monkeypatch.setenv("ROUGE_BREAKEVEN", "1")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "decompose",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("a below-break-even prompt must not be parsed")
+        ),
+    )
+    calls = []
+
+    def fake_generate(prompt, **kwargs):
+        calls.append(kwargs)
+        return GenerationResult(response="direct answer")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+
+    result = pipeline.run_pipeline(
+        "Summarize the incident report and also check the endpoint.",
+        pipeline_id="breakeven",
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["purpose"] == "breakeven_direct"
+    assert calls[0]["max_tokens"] == pipeline.BREAKEVEN_MAX_TOKENS
+    assert result.task_results[0].resolved_via == "breakeven_direct"
+    assert result.final_answer == "direct answer"
+
+
+def test_prompt_above_parse_breakeven_still_decomposes(monkeypatch):
+    monkeypatch.setenv("ROUGE_BREAKEVEN", "1")
+    large = classification("mixed_intent")
+    large.clauses[0].token_count = pipeline.PARSE_OVERHEAD_TOKENS + 10
+    monkeypatch.setattr(pipeline, "classify", lambda *args, **kwargs: large)
+    calls = []
+
+    def fake_decompose(*args, **kwargs):
+        calls.append(kwargs)
+        return DecompNode("root", "test prompt", "mixed_intent", 3, 0, resolved_via="leaf")
+
+    monkeypatch.setattr(pipeline, "decompose", fake_decompose)
+    monkeypatch.setattr(
+        pipeline, "generate_int8", lambda prompt, **kwargs: GenerationResult(response="ok")
+    )
+
+    result = pipeline.run_pipeline(
+        "Summarize the incident report and also check the endpoint.",
+        pipeline_id="breakeven-off",
+    )
+
+    assert calls
+    assert result.final_answer == "ok"
+
+
+def test_fallback_and_leaf_results_are_both_kept(monkeypatch):
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=3,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode(
+                "root_n1", "summarize", "simple", 2, 1,
+                resolved_via="leaf", task_type="summarization",
+            ),
+            DecompNode(
+                "root_n2", "write code", "complex", 2, 1,
+                resolved_via="int8_fallback", response="fallback answer",
+            ),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+
+    def fake_generate(prompt, **kwargs):
+        return GenerationResult(response="leaf answer")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+    monkeypatch.setattr(
+        pipeline,
+        "count_int8_tokens",
+        lambda *args, **kwargs: TokenCountResult(100, 2048, 128, 1820, 1024, True),
+    )
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="mixedfallback")
+
+    assert [task.resolved_via for task in result.task_results] == [
+        "leaf",
+        "int8_fallback",
+    ]
+    assert result.task_results[0].response == "leaf answer"
+    assert result.task_results[1].response == "fallback answer"
+
+
+def test_deterministic_dag_switch_off_uses_parser(monkeypatch):
+    monkeypatch.setenv("ROUGE_DETERMINISTIC_DAG", "0")
+    calls = []
+
+    def fake_planner(*args, **kwargs):
+        calls.append(args)
+        return {
+            "status": 200,
+            "model": "test",
+            "clause_id": "root",
+            "dag": {
+                "nodes": [
+                    {
+                        "node_id": "a",
+                        "text": "Summarize the incident report",
+                        "intent_type": "simple",
+                        "token_length": 5,
+                        "atomic": True,
+                    },
+                    {
+                        "node_id": "b",
+                        "text": "write a Python check",
+                        "intent_type": "simple",
+                        "token_length": 5,
+                        "atomic": True,
+                    },
+                ],
+                "edges": [{"from": "a", "to": "b"}],
+            },
+        }
+
+    monkeypatch.setattr(decompose_module, "has_vram_headroom", lambda *args: True)
+    monkeypatch.setattr(decompose_module, "call_int4_engine", fake_planner)
+    monkeypatch.setattr(
+        decompose_module, "classify", lambda *args, **kwargs: classification("simple")
+    )
+    root = DagNode(
+        node_id="root",
+        text="Summarize the incident report, then write a Python check.",
+        intent_type="mixed_intent",
+        token_length=12,
+    )
+
+    result = decompose(root, 0, root.text, pipeline_id="detoff")
+
+    assert calls
+    assert len(result.children) == 2
+
+
+def test_sentence_start_then_plan_is_sequential():
+    plan = decompose_module.deterministic_two_clause_plan(
+        "Extract the action items. Then provide a brief recap of the meeting."
+    )
+
+    assert plan == ("Extract the action items", "provide a brief recap of the meeting.", True)

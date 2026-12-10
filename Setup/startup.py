@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import tempfile
 from pathlib import Path
@@ -12,12 +13,55 @@ class ApiAlreadyRunningError(RuntimeError):
     """Raised before model loading when another API owns the GPU lock."""
 
 
+def should_log_request(baseline_mode: str | None) -> bool:
+    """Offline traffic (quality judgments) must not pollute server metrics."""
+    return not (baseline_mode or "").startswith("offline:")
+
+
+TELEMETRY_FIELDS = ["timestamp", "used_vram_mb", "free_vram_mb", "power_w", "temp_c", "gpu_util_pct"]
+REQUEST_FIELDS = ["timestamp", "request_id", "baseline_mode", "engine", "latency_seconds"]
+
+
+def append_capped_row(
+    path: str | Path,
+    fieldnames: list[str],
+    row: dict,
+    max_bytes: int = 5_000_000,
+    keep_rows: int = 20000,
+) -> None:
+    """Append one CSV row, keeping the file bounded.
+
+    Unbounded logs (telemetry appends once per second) would otherwise grow
+    forever; past max_bytes the file is rewritten to header + tail rows.
+    Never raises: logging must not break serving.
+    """
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new_file = not path.exists() or path.stat().st_size == 0
+        with path.open("a", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fieldnames)
+            if new_file:
+                writer.writeheader()
+            writer.writerow(row)
+        if path.stat().st_size > max_bytes:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            path.write_text(
+                "\n".join([lines[0]] + lines[-keep_rows:]) + "\n", encoding="utf-8"
+            )
+    except OSError:
+        pass
+
+
 class ApiInstanceLock:
     """Cross-platform process lock preventing duplicate model residency."""
 
     def __init__(self, path: str | Path | None = None):
         default_path = Path(tempfile.gettempdir()) / "rouge-model-server.lock"
         self.path = Path(path or os.getenv("ROUGE_API_LOCK_PATH", default_path))
+        # Windows byte-range locks also block reads of the locked lock file,
+        # so the owner PID lives in a sidecar written only after acquisition.
+        self.pid_path = self.path.with_name(self.path.name + ".pid")
         self._stream: IO[str] | None = None
 
     def acquire(self) -> "ApiInstanceLock":
@@ -38,13 +82,17 @@ class ApiInstanceLock:
 
                 fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (BlockingIOError, OSError) as exc:
+            owner = "unknown"
             try:
-                stream.seek(0)
-                owner = stream.read().strip() or "unknown"
+                owner = self.pid_path.read_text(encoding="utf-8").strip() or "unknown"
             except OSError:
-                # The held byte-range lock also blocks reading the PID back
-                # on Windows; report the conflict without the owner PID.
-                owner = "unknown (lock file unreadable while held)"
+                try:
+                    stream.seek(0)
+                    owner = stream.read().strip() or "unknown"
+                except OSError:
+                    # The held byte-range lock also blocks reading the PID
+                    # back on Windows when no sidecar exists yet.
+                    owner = "unknown (owner PID unavailable while the lock is held)"
             stream.close()
             raise ApiAlreadyRunningError(
                 "Another RouGE API process is already loading or hosting the models "
@@ -57,6 +105,10 @@ class ApiInstanceLock:
         stream.write(str(os.getpid()))
         stream.flush()
         self._stream = stream
+        try:
+            self.pid_path.write_text(str(os.getpid()), encoding="utf-8")
+        except OSError:
+            pass
         return self
 
     def close(self) -> None:
@@ -75,6 +127,11 @@ class ApiInstanceLock:
         finally:
             self._stream.close()
             self._stream = None
+            try:
+                if self.pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    self.pid_path.unlink()
+            except OSError:
+                pass
 
 
 def gpu_allocation_message(

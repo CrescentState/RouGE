@@ -20,6 +20,9 @@ class DagNode(BaseModel):
     intent_type: str  # "simple" | "complex" | "mixed_intent"
     token_length: int = Field(..., ge=0)
     atomic: bool = False
+    # Source material attached to this node (never a separate DAG node).
+    payload: str = ""
+    payload_token_count: int = 0
 
     @field_validator("intent_type")
     @classmethod

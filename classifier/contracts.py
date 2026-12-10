@@ -23,8 +23,13 @@ class Clause(BaseModel):
     task_type: TaskType
     confidence: float = Field(ge=0.0, le=1.0)   # best cosine similarity
     margin: float = Field(ge=0.0, le=2.0)       # best - second best
-    token_count: int
+    token_count: int                            # instruction tokens only
     base_entropy: Entropy
+    # Attached source material (log block, pasted document, code fence). It is
+    # context for execution, never a clause of its own, so it is excluded from
+    # token_count and from length-based entropy escalation.
+    payload: str = ""
+    payload_token_count: int = 0
 
 class ClassificationResult(BaseModel):
     prompt_id: str
@@ -32,6 +37,8 @@ class ClassificationResult(BaseModel):
     aggregate_label: Label
     segmentation_method: Literal["sentence_split_conjunction"]
     notes: Optional[str] = None
+    payload: str = ""
+    payload_token_count: int = 0
 
 # Tuning knobs (documented defaults; calibrate against eval fixtures)
 CONF_FLOOR = 0.45    # below this, clause task_type becomes "unknown"
