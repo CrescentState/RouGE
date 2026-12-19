@@ -536,6 +536,27 @@ class DecompNode:
 
 MAX_RECURSION_DEPTH = 4
 EST_VRAM_COST_PER_DECOMPOSE_MB = 350
+
+
+def _fix_vram_cost_enabled() -> bool:
+    raw = os.getenv("ROUGE_FIX_VRAM_COST")
+    return raw is not None and raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _is_dynamic_vram_mode() -> bool:
+    dyn = (os.getenv("ROUGE_DYNAMIC_LOAD") or "").strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        slots = int(os.getenv("ROUGE_PARALLEL_SLOTS", "1") or 1)
+    except ValueError:
+        slots = 1
+    return dyn or slots > 1
+
+
+def effective_vram_cost_per_decompose_mb() -> float:
+    """Per-node VRAM growth estimate (0 when slots=1 preallocated under ROUGE_FIX_VRAM_COST)."""
+    if not _fix_vram_cost_enabled():
+        return float(EST_VRAM_COST_PER_DECOMPOSE_MB)
+    return float(EST_VRAM_COST_PER_DECOMPOSE_MB) if _is_dynamic_vram_mode() else 0.0
 # Total INT4 planning calls allowed per pipeline run. Advisory prompts make
 # the small planner repeat the parent task at every level; without a global
 # budget, recursion burns dozens of planning calls before the leaf limit
@@ -917,7 +938,7 @@ def decompose(
         result.resolved_via = "leaf"
         return result
 
-    if not has_vram_headroom(EST_VRAM_COST_PER_DECOMPOSE_MB):
+    if not has_vram_headroom(effective_vram_cost_per_decompose_mb()):
         result.resolved_via = "leaf"
         return result
 
@@ -979,6 +1000,14 @@ def decompose(
                     ],
                 )
                 return result
+
+    if _fix_vram_cost_enabled() and len(result.clause_texts) > 4:
+        return _int8_fallback(
+            result,
+            original_full_prompt,
+            pipeline_id,
+            "more than 4 clauses exceeds DagPayload max_length=4; skipping planner",
+        )
 
     if tracker["used"] >= tracker["limit"]:
         tracker["capped"].append(node.node_id)

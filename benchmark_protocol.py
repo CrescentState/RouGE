@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from benchmark import (
+    DIRECT_SYSTEM_PROMPT,
     IDLE_BASELINE_SECONDS,
     PROTOCOL_REPEATS,
     PROTOCOL_SEED,
@@ -56,6 +57,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 EVALUATION_DIR = PROJECT_ROOT / "evaluation"
 PROTOCOL_RUNS_CSV = EVALUATION_DIR / "protocol_runs.csv"
 PROTOCOL_SUMMARY_CSV = EVALUATION_DIR / "protocol_summary.csv"
+
+
+def _flag_on(name: str) -> bool:
+    raw = os.getenv(name)
+    return raw is not None and raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 @contextmanager
@@ -330,12 +336,23 @@ def run_protocol(
                     )
                 )
         for index in range(repeats):
-            for mode in modes:
+            iter_modes = (
+                tuple(reversed(modes))
+                if (_flag_on("ROUGE_FIX_BENCH_ORDER") and index % 2 == 1)
+                else modes
+            )
+            extra_kwargs = (
+                {"system_prompt": DIRECT_SYSTEM_PROMPT}
+                if _flag_on("ROUGE_FIX_BENCH_PROMPT")
+                else {}
+            )
+            for mode in iter_modes:
                 outcome = run_benchmark(
                     clean_prompt,
                     mode,
                     persist=False,
                     sampler_factory=sampler_factory,
+                    **extra_kwargs,
                 )
                 runs.append(
                     _protocol_run(

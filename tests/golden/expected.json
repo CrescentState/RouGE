@@ -1,0 +1,912 @@
+{
+  "frozen": {
+    "bank_summarization_01": {
+      "clauses": [
+        "summarize this article in five bullet points"
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_summarization_02": {
+      "clauses": [
+        "give me a short summary of the following text"
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_summarization_03": {
+      "clauses": [
+        "condense this paragraph into two sentences"
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_summarization_04": {
+      "clauses": [
+        "write a TLDR of this report"
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_summarization_05": {
+      "clauses": [
+        "recap the key points of this meeting note"
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_summarization_06": {
+      "clauses": [
+        "provide a brief overview of the document below"
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_extraction_01": {
+      "clauses": [
+        "extract all the dates mentioned in this text"
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_extraction_02": {
+      "clauses": [
+        "list every person named in the passage"
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_extraction_03": {
+      "clauses": [
+        "pull out the prices from this invoice"
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_extraction_04": {
+      "clauses": [
+        "find all email addresses in the message"
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_extraction_05": {
+      "clauses": [
+        "identify the action items in these notes"
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_extraction_06": {
+      "clauses": [
+        "what are the key entities in this paragraph"
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_code_generation_01": {
+      "clauses": [
+        "write a python function that sorts a list of dicts by key"
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_code_generation_02": {
+      "clauses": [
+        "fix this bug in my javascript code"
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_code_generation_03": {
+      "clauses": [
+        "refactor this loop to use a generator"
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_code_generation_04": {
+      "clauses": [
+        "implement a binary search in rust"
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_code_generation_05": {
+      "clauses": [
+        "write a regex that validates iso dates"
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_code_generation_06": {
+      "clauses": [
+        "convert this function to async await style"
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_creative_writing_01": {
+      "clauses": [
+        "write a short story about perseverance"
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_creative_writing_02": {
+      "clauses": [
+        "tell me a bedtime story about a curious fox"
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_creative_writing_03": {
+      "clauses": [
+        "create a fictional scene set in a floating city"
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_creative_writing_04": {
+      "clauses": [
+        "compose a poem about the changing seasons"
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_creative_writing_05": {
+      "clauses": [
+        "draft a dialogue between two old friends"
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "bank_creative_writing_06": {
+      "clauses": [
+        "invent a fable with a clear moral lesson"
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_sum_001": {
+      "clauses": [
+        "Prepare a short briefing of the quarterly operations review."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_sum_002": {
+      "clauses": [
+        "In two sentences, explain the main argument made in the passage."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_ext_001": {
+      "clauses": [
+        "Return every IP address found in these logs."
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_ext_002": {
+      "clauses": [
+        "List the owners and deadlines specified in the project plan."
+      ],
+      "task_types": [
+        "extraction"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_code_001": {
+      "clauses": [
+        "Implement a Python context manager for a database transaction."
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_code_002": {
+      "clauses": [
+        "Create a TypeScript function that groups records by status."
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_creative_001": {
+      "clauses": [
+        "Write a brief tale about a sailor who learns humility."
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_creative_002": {
+      "clauses": [
+        "Compose a poem about sunlight entering an empty room."
+      ],
+      "task_types": [
+        "creative_writing"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT8:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_mix_001": {
+      "clauses": [
+        "Summarize the incident report",
+        "write a Python check for the failing endpoint."
+      ],
+      "task_types": [
+        "summarization",
+        "code_generation"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT4:leaf+INT8:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT4",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 2
+    },
+    "eval_mix_002": {
+      "clauses": [
+        "Extract the action items.",
+        "provide a brief recap of the meeting."
+      ],
+      "task_types": [
+        "extraction",
+        "summarization"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT4:leaf+INT4:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT4",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 2
+    },
+    "eval_mix_003": {
+      "clauses": [
+        "List every error code",
+        "create a regex that recognizes those codes."
+      ],
+      "task_types": [
+        "extraction",
+        "code_generation"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:leaf+INT8:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT8",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 2
+    },
+    "eval_unknown_001": {
+      "clauses": [
+        "Imagine a city where memories can be traded as currency."
+      ],
+      "task_types": [
+        "unknown"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT4:trivial_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "trivial_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "eval_seg_001": {
+      "clauses": [
+        "Write code that prints \"and then continue\" to the console."
+      ],
+      "task_types": [
+        "code_generation"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "gen_mixed_40L": {
+      "clauses": [
+        "Analyze this log:\n2024-06-15T13:00:00Z INFO status=200 path=/api/orders user=1000 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:01:01Z INFO status=200 path=/api/users user=1001 msg=\"missing page requested\"\n2024-06-15T13:02:02Z WARN status=404 path=/health user=1002 msg=\"gateway returned bad response\"\n2024-06-15T13:03:03Z ERROR status=502 path=/checkout user=1003 msg=\"database pool exhausted\"\n2024-06-15T13:04:04Z ERROR status=500 path=/search user=1004 msg=\"cache miss served from origin\"\n2024-06-15T13:05:05Z INFO status=200 path=/api/orders user=1005 msg=\"client disconnected early\"\n2024-06-15T13:06:06Z ERROR status=502 path=/api/users user=1006 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:07:07Z INFO status=301 path=/health user=1007 msg=\"missing page requested\"\n2024-06-15T13:08:08Z INFO status=200 path=/checkout user=1008 msg=\"gateway returned bad response\"\n2024-06-15T13:09:09Z INFO status=200 path=/search user=1009 msg=\"database pool exhausted\"\n2024-06-15T13:10:10Z WARN status=404 path=/api/orders user=1010 msg=\"cache miss served from origin\"\n2024-06-15T13:11:11Z ERROR status=502 path=/api/users user=1011 msg=\"client disconnected early\"\n2024-06-15T13:12:12Z ERROR status=500 path=/health user=1012 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:13:13Z INFO status=200 path=/checkout user=1013 msg=\"missing page requested\"\n2024-06-15T13:14:14Z ERROR status=502 path=/search user=1014 msg=\"gateway returned bad response\"\n2024-06-15T13:15:15Z INFO status=301 path=/api/orders user=1015 msg=\"database pool exhausted\"\n2024-06-15T13:16:16Z INFO status=200 path=/api/users user=1016 msg=\"cache miss served from origin\"\n2024-06-15T13:17:17Z INFO status=200 path=/health user=1017 msg=\"client disconnected early\"\n2024-06-15T13:18:18Z WARN status=404 path=/checkout user=1018 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:19:19Z ERROR status=502 path=/search user=1019 msg=\"missing page requested\"\n2024-06-15T13:20:20Z ERROR status=500 path=/api/orders user=1020 msg=\"gateway returned bad response\"\n2024-06-15T13:21:21Z INFO status=200 path=/api/users user=1021 msg=\"database pool exhausted\"\n2024-06-15T13:22:22Z ERROR status=502 path=/health user=1022 msg=\"cache miss served from origin\"\n2024-06-15T13:23:23Z INFO status=301 path=/checkout user=1023 msg=\"client disconnected early\"\n2024-06-15T13:24:24Z INFO status=200 path=/search user=1024 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:25:25Z INFO status=200 path=/api/orders user=1025 msg=\"missing page requested\"\n2024-06-15T13:26:26Z WARN status=404 path=/api/users user=1026 msg=\"gateway returned bad response\"\n2024-06-15T13:27:27Z ERROR status=502 path=/health user=1027 msg=\"database pool exhausted\"\n2024-06-15T13:28:28Z ERROR status=500 path=/checkout user=1028 msg=\"cache miss served from origin\"\n2024-06-15T13:29:29Z INFO status=200 path=/search user=1029 msg=\"client disconnected early\"\n2024-06-15T13:30:30Z ERROR status=502 path=/api/orders user=1030 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:31:31Z INFO status=301 path=/api/users user=1031 msg=\"missing page requested\"\n2024-06-15T13:32:32Z INFO status=200 path=/health user=1032 msg=\"gateway returned bad response\"\n2024-06-15T13:33:33Z INFO status=200 path=/checkout user=1033 msg=\"database pool exhausted\"\n2024-06-15T13:34:34Z WARN status=404 path=/search user=1034 msg=\"cache miss served from origin\"\n2024-06-15T13:35:35Z ERROR status=502 path=/api/orders user=1035 msg=\"client disconnected early\"\n2024-06-15T13:36:36Z ERROR status=500 path=/api/users user=1036 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:37:37Z INFO status=200 path=/health user=1037 msg=\"missing page requested\"\n2024-06-15T13:38:38Z ERROR status=502 path=/checkout user=1038 msg=\"gateway returned bad response\"\n2024-06-15T13:39:39Z INFO status=301 path=/search user=1039 msg=\"database pool exhausted\"\n\nCount the HTTP status codes",
+        "list the most frequent error message",
+        "summarize the incident."
+      ],
+      "task_types": [
+        "extraction",
+        "extraction",
+        "summarization"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:leaf+INT8:leaf+INT4:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n2",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 3
+    },
+    "gen_log_marker_40L": {
+      "clauses": [
+        "Summarize this server log."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "gen_fenced_40L": {
+      "clauses": [
+        "Summarize this server log."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "gen_mixed_110L": {
+      "clauses": [
+        "Analyze this log:\n2024-06-15T13:00:00Z INFO status=200 path=/api/orders user=1000 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:01:01Z INFO status=200 path=/api/users user=1001 msg=\"missing page requested\"\n2024-06-15T13:02:02Z WARN status=404 path=/health user=1002 msg=\"gateway returned bad response\"\n2024-06-15T13:03:03Z ERROR status=502 path=/checkout user=1003 msg=\"database pool exhausted\"\n2024-06-15T13:04:04Z ERROR status=500 path=/search user=1004 msg=\"cache miss served from origin\"\n2024-06-15T13:05:05Z INFO status=200 path=/api/orders user=1005 msg=\"client disconnected early\"\n2024-06-15T13:06:06Z ERROR status=502 path=/api/users user=1006 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:07:07Z INFO status=301 path=/health user=1007 msg=\"missing page requested\"\n2024-06-15T13:08:08Z INFO status=200 path=/checkout user=1008 msg=\"gateway returned bad response\"\n2024-06-15T13:09:09Z INFO status=200 path=/search user=1009 msg=\"database pool exhausted\"\n2024-06-15T13:10:10Z WARN status=404 path=/api/orders user=1010 msg=\"cache miss served from origin\"\n2024-06-15T13:11:11Z ERROR status=502 path=/api/users user=1011 msg=\"client disconnected early\"\n2024-06-15T13:12:12Z ERROR status=500 path=/health user=1012 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:13:13Z INFO status=200 path=/checkout user=1013 msg=\"missing page requested\"\n2024-06-15T13:14:14Z ERROR status=502 path=/search user=1014 msg=\"gateway returned bad response\"\n2024-06-15T13:15:15Z INFO status=301 path=/api/orders user=1015 msg=\"database pool exhausted\"\n2024-06-15T13:16:16Z INFO status=200 path=/api/users user=1016 msg=\"cache miss served from origin\"\n2024-06-15T13:17:17Z INFO status=200 path=/health user=1017 msg=\"client disconnected early\"\n2024-06-15T13:18:18Z WARN status=404 path=/checkout user=1018 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:19:19Z ERROR status=502 path=/search user=1019 msg=\"missing page requested\"\n2024-06-15T13:20:20Z ERROR status=500 path=/api/orders user=1020 msg=\"gateway returned bad response\"\n2024-06-15T13:21:21Z INFO status=200 path=/api/users user=1021 msg=\"database pool exhausted\"\n2024-06-15T13:22:22Z ERROR status=502 path=/health user=1022 msg=\"cache miss served from origin\"\n2024-06-15T13:23:23Z INFO status=301 path=/checkout user=1023 msg=\"client disconnected early\"\n2024-06-15T13:24:24Z INFO status=200 path=/search user=1024 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:25:25Z INFO status=200 path=/api/orders user=1025 msg=\"missing page requested\"\n2024-06-15T13:26:26Z WARN status=404 path=/api/users user=1026 msg=\"gateway returned bad response\"\n2024-06-15T13:27:27Z ERROR status=502 path=/health user=1027 msg=\"database pool exhausted\"\n2024-06-15T13:28:28Z ERROR status=500 path=/checkout user=1028 msg=\"cache miss served from origin\"\n2024-06-15T13:29:29Z INFO status=200 path=/search user=1029 msg=\"client disconnected early\"\n2024-06-15T13:30:30Z ERROR status=502 path=/api/orders user=1030 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:31:31Z INFO status=301 path=/api/users user=1031 msg=\"missing page requested\"\n2024-06-15T13:32:32Z INFO status=200 path=/health user=1032 msg=\"gateway returned bad response\"\n2024-06-15T13:33:33Z INFO status=200 path=/checkout user=1033 msg=\"database pool exhausted\"\n2024-06-15T13:34:34Z WARN status=404 path=/search user=1034 msg=\"cache miss served from origin\"\n2024-06-15T13:35:35Z ERROR status=502 path=/api/orders user=1035 msg=\"client disconnected early\"\n2024-06-15T13:36:36Z ERROR status=500 path=/api/users user=1036 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:37:37Z INFO status=200 path=/health user=1037 msg=\"missing page requested\"\n2024-06-15T13:38:38Z ERROR status=502 path=/checkout user=1038 msg=\"gateway returned bad response\"\n2024-06-15T13:39:39Z INFO status=301 path=/search user=1039 msg=\"database pool exhausted\"\n2024-06-15T13:40:40Z INFO status=200 path=/api/orders user=1040 msg=\"cache miss served from origin\"\n2024-06-15T13:41:41Z INFO status=200 path=/api/users user=1041 msg=\"client disconnected early\"\n2024-06-15T13:42:42Z WARN status=404 path=/health user=1042 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:43:43Z ERROR status=502 path=/checkout user=1043 msg=\"missing page requested\"\n2024-06-15T13:44:44Z ERROR status=500 path=/search user=1044 msg=\"gateway returned bad response\"\n2024-06-15T13:45:45Z INFO status=200 path=/api/orders user=1045 msg=\"database pool exhausted\"\n2024-06-15T13:46:46Z ERROR status=502 path=/api/users user=1046 msg=\"cache miss served from origin\"\n2024-06-15T13:47:47Z INFO status=301 path=/health user=1047 msg=\"client disconnected early\"\n2024-06-15T13:48:48Z INFO status=200 path=/checkout user=1048 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:49:49Z INFO status=200 path=/search user=1049 msg=\"missing page requested\"\n2024-06-15T13:50:50Z WARN status=404 path=/api/orders user=1050 msg=\"gateway returned bad response\"\n2024-06-15T13:51:51Z ERROR status=502 path=/api/users user=1051 msg=\"database pool exhausted\"\n2024-06-15T13:52:52Z ERROR status=500 path=/health user=1052 msg=\"cache miss served from origin\"\n2024-06-15T13:53:53Z INFO status=200 path=/checkout user=1053 msg=\"client disconnected early\"\n2024-06-15T13:54:54Z ERROR status=502 path=/search user=1054 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:55:55Z INFO status=301 path=/api/orders user=1055 msg=\"missing page requested\"\n2024-06-15T13:56:56Z INFO status=200 path=/api/users user=1056 msg=\"gateway returned bad response\"\n2024-06-15T13:57:57Z INFO status=200 path=/health user=1057 msg=\"database pool exhausted\"\n2024-06-15T13:58:58Z WARN status=404 path=/checkout user=1058 msg=\"cache miss served from origin\"\n2024-06-15T13:59:59Z ERROR status=502 path=/search user=1059 msg=\"client disconnected early\"\n2024-06-15T13:00:00Z ERROR status=500 path=/api/orders user=1060 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:01:01Z INFO status=200 path=/api/users user=1061 msg=\"missing page requested\"\n2024-06-15T13:02:02Z ERROR status=502 path=/health user=1062 msg=\"gateway returned bad response\"\n2024-06-15T13:03:03Z INFO status=301 path=/checkout user=1063 msg=\"database pool exhausted\"\n2024-06-15T13:04:04Z INFO status=200 path=/search user=1064 msg=\"cache miss served from origin\"\n2024-06-15T13:05:05Z INFO status=200 path=/api/orders user=1065 msg=\"client disconnected early\"\n2024-06-15T13:06:06Z WARN status=404 path=/api/users user=1066 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:07:07Z ERROR status=502 path=/health user=1067 msg=\"missing page requested\"\n2024-06-15T13:08:08Z ERROR status=500 path=/checkout user=1068 msg=\"gateway returned bad response\"\n2024-06-15T13:09:09Z INFO status=200 path=/search user=1069 msg=\"database pool exhausted\"\n2024-06-15T13:10:10Z ERROR status=502 path=/api/orders user=1070 msg=\"cache miss served from origin\"\n2024-06-15T13:11:11Z INFO status=301 path=/api/users user=1071 msg=\"client disconnected early\"\n2024-06-15T13:12:12Z INFO status=200 path=/health user=1072 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:13:13Z INFO status=200 path=/checkout user=1073 msg=\"missing page requested\"\n2024-06-15T13:14:14Z WARN status=404 path=/search user=1074 msg=\"gateway returned bad response\"\n2024-06-15T13:15:15Z ERROR status=502 path=/api/orders user=1075 msg=\"database pool exhausted\"\n2024-06-15T13:16:16Z ERROR status=500 path=/api/users user=1076 msg=\"cache miss served from origin\"\n2024-06-15T13:17:17Z INFO status=200 path=/health user=1077 msg=\"client disconnected early\"\n2024-06-15T13:18:18Z ERROR status=502 path=/checkout user=1078 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:19:19Z INFO status=301 path=/search user=1079 msg=\"missing page requested\"\n2024-06-15T13:20:20Z INFO status=200 path=/api/orders user=1080 msg=\"gateway returned bad response\"\n2024-06-15T13:21:21Z INFO status=200 path=/api/users user=1081 msg=\"database pool exhausted\"\n2024-06-15T13:22:22Z WARN status=404 path=/health user=1082 msg=\"cache miss served from origin\"\n2024-06-15T13:23:23Z ERROR status=502 path=/checkout user=1083 msg=\"client disconnected early\"\n2024-06-15T13:24:24Z ERROR status=500 path=/search user=1084 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:25:25Z INFO status=200 path=/api/orders user=1085 msg=\"missing page requested\"\n2024-06-15T13:26:26Z ERROR status=502 path=/api/users user=1086 msg=\"gateway returned bad response\"\n2024-06-15T13:27:27Z INFO status=301 path=/health user=1087 msg=\"database pool exhausted\"\n2024-06-15T13:28:28Z INFO status=200 path=/checkout user=1088 msg=\"cache miss served from origin\"\n2024-06-15T13:29:29Z INFO status=200 path=/search user=1089 msg=\"client disconnected early\"\n2024-06-15T13:30:30Z WARN status=404 path=/api/orders user=1090 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:31:31Z ERROR status=502 path=/api/users user=1091 msg=\"missing page requested\"\n2024-06-15T13:32:32Z ERROR status=500 path=/health user=1092 msg=\"gateway returned bad response\"\n2024-06-15T13:33:33Z INFO status=200 path=/checkout user=1093 msg=\"database pool exhausted\"\n2024-06-15T13:34:34Z ERROR status=502 path=/search user=1094 msg=\"cache miss served from origin\"\n2024-06-15T13:35:35Z INFO status=301 path=/api/orders user=1095 msg=\"client disconnected early\"\n2024-06-15T13:36:36Z INFO status=200 path=/api/users user=1096 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:37:37Z INFO status=200 path=/health user=1097 msg=\"missing page requested\"\n2024-06-15T13:38:38Z WARN status=404 path=/checkout user=1098 msg=\"gateway returned bad response\"\n2024-06-15T13:39:39Z ERROR status=502 path=/search user=1099 msg=\"database pool exhausted\"\n2024-06-15T13:40:40Z ERROR status=500 path=/api/orders user=1100 msg=\"cache miss served from origin\"\n2024-06-15T13:41:41Z INFO status=200 path=/api/users user=1101 msg=\"client disconnected early\"\n2024-06-15T13:42:42Z ERROR status=502 path=/health user=1102 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:43:43Z INFO status=301 path=/checkout user=1103 msg=\"missing page requested\"\n2024-06-15T13:44:44Z INFO status=200 path=/search user=1104 msg=\"gateway returned bad response\"\n2024-06-15T13:45:45Z INFO status=200 path=/api/orders user=1105 msg=\"database pool exhausted\"\n2024-06-15T13:46:46Z WARN status=404 path=/api/users user=1106 msg=\"cache miss served from origin\"\n2024-06-15T13:47:47Z ERROR status=502 path=/health user=1107 msg=\"client disconnected early\"\n2024-06-15T13:48:48Z ERROR status=500 path=/checkout user=1108 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:49:49Z INFO status=200 path=/search user=1109 msg=\"missing page requested\"\n\nCount the HTTP status codes",
+        "list the most frequent error message",
+        "summarize the incident."
+      ],
+      "task_types": [
+        "extraction",
+        "extraction",
+        "summarization"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:leaf+INT8:leaf+INT4:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n2",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 3
+    },
+    "gen_log_marker_110L": {
+      "clauses": [
+        "Summarize this server log."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "gen_fenced_110L": {
+      "clauses": [
+        "Summarize this server log."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    }
+  },
+  "expected_to_change": {
+    "SEG-1": {
+      "clauses": [
+        "Summarize this server log.",
+        "2024-06-15T13:00:00Z INFO status=200 path=/api/orders user=1000 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:01:01Z INFO status=200 path=/api/users user=1001 msg=\"missing page requested\"\n2024-06-15T13:02:02Z WARN status=404 path=/health user=1002 msg=\"gateway returned bad response\"\n2024-06-15T13:03:03Z ERROR status=502 path=/checkout user=1003 msg=\"database pool exhausted\"\n2024-06-15T13:04:04Z ERROR status=500 path=/search user=1004 msg=\"cache miss served from origin\"\n2024-06-15T13:05:05Z INFO status=200 path=/api/orders user=1005 msg=\"client disconnected early\"\n2024-06-15T13:06:06Z ERROR status=502 path=/api/users user=1006 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:07:07Z INFO status=301 path=/health user=1007 msg=\"missing page requested\"\n2024-06-15T13:08:08Z INFO status=200 path=/checkout user=1008 msg=\"gateway returned bad response\"\n2024-06-15T13:09:09Z INFO status=200 path=/search user=1009 msg=\"database pool exhausted\"\n2024-06-15T13:10:10Z WARN status=404 path=/api/orders user=1010 msg=\"cache miss served from origin\"\n2024-06-15T13:11:11Z ERROR status=502 path=/api/users user=1011 msg=\"client disconnected early\"\n2024-06-15T13:12:12Z ERROR status=500 path=/health user=1012 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:13:13Z INFO status=200 path=/checkout user=1013 msg=\"missing page requested\"\n2024-06-15T13:14:14Z ERROR status=502 path=/search user=1014 msg=\"gateway returned bad response\"\n2024-06-15T13:15:15Z INFO status=301 path=/api/orders user=1015 msg=\"database pool exhausted\"\n2024-06-15T13:16:16Z INFO status=200 path=/api/users user=1016 msg=\"cache miss served from origin\"\n2024-06-15T13:17:17Z INFO status=200 path=/health user=1017 msg=\"client disconnected early\"\n2024-06-15T13:18:18Z WARN status=404 path=/checkout user=1018 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:19:19Z ERROR status=502 path=/search user=1019 msg=\"missing page requested\"\n2024-06-15T13:20:20Z ERROR status=500 path=/api/orders user=1020 msg=\"gateway returned bad response\"\n2024-06-15T13:21:21Z INFO status=200 path=/api/users user=1021 msg=\"database pool exhausted\"\n2024-06-15T13:22:22Z ERROR status=502 path=/health user=1022 msg=\"cache miss served from origin\"\n2024-06-15T13:23:23Z INFO status=301 path=/checkout user=1023 msg=\"client disconnected early\"\n2024-06-15T13:24:24Z INFO status=200 path=/search user=1024 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:25:25Z INFO status=200 path=/api/orders user=1025 msg=\"missing page requested\"\n2024-06-15T13:26:26Z WARN status=404 path=/api/users user=1026 msg=\"gateway returned bad response\"\n2024-06-15T13:27:27Z ERROR status=502 path=/health user=1027 msg=\"database pool exhausted\"\n2024-06-15T13:28:28Z ERROR status=500 path=/checkout user=1028 msg=\"cache miss served from origin\"\n2024-06-15T13:29:29Z INFO status=200 path=/search user=1029 msg=\"client disconnected early\"\n2024-06-15T13:30:30Z ERROR status=502 path=/api/orders user=1030 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:31:31Z INFO status=301 path=/api/users user=1031 msg=\"missing page requested\"\n2024-06-15T13:32:32Z INFO status=200 path=/health user=1032 msg=\"gateway returned bad response\"\n2024-06-15T13:33:33Z INFO status=200 path=/checkout user=1033 msg=\"database pool exhausted\"\n2024-06-15T13:34:34Z WARN status=404 path=/search user=1034 msg=\"cache miss served from origin\"\n2024-06-15T13:35:35Z ERROR status=502 path=/api/orders user=1035 msg=\"client disconnected early\"\n2024-06-15T13:36:36Z ERROR status=500 path=/api/users user=1036 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:37:37Z INFO status=200 path=/health user=1037 msg=\"missing page requested\"\n2024-06-15T13:38:38Z ERROR status=502 path=/checkout user=1038 msg=\"gateway returned bad response\"\n2024-06-15T13:39:39Z INFO status=301 path=/search user=1039 msg=\"database pool exhausted\"\n2024-06-15T13:40:40Z INFO status=200 path=/api/orders user=1040 msg=\"cache miss served from origin\"\n2024-06-15T13:41:41Z INFO status=200 path=/api/users user=1041 msg=\"client disconnected early\"\n2024-06-15T13:42:42Z WARN status=404 path=/health user=1042 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:43:43Z ERROR status=502 path=/checkout user=1043 msg=\"missing page requested\"\n2024-06-15T13:44:44Z ERROR status=500 path=/search user=1044 msg=\"gateway returned bad response\"\n2024-06-15T13:45:45Z INFO status=200 path=/api/orders user=1045 msg=\"database pool exhausted\"\n2024-06-15T13:46:46Z ERROR status=502 path=/api/users user=1046 msg=\"cache miss served from origin\"\n2024-06-15T13:47:47Z INFO status=301 path=/health user=1047 msg=\"client disconnected early\"\n2024-06-15T13:48:48Z INFO status=200 path=/checkout user=1048 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:49:49Z INFO status=200 path=/search user=1049 msg=\"missing page requested\"\n2024-06-15T13:50:50Z WARN status=404 path=/api/orders user=1050 msg=\"gateway returned bad response\"\n2024-06-15T13:51:51Z ERROR status=502 path=/api/users user=1051 msg=\"database pool exhausted\"\n2024-06-15T13:52:52Z ERROR status=500 path=/health user=1052 msg=\"cache miss served from origin\"\n2024-06-15T13:53:53Z INFO status=200 path=/checkout user=1053 msg=\"client disconnected early\"\n2024-06-15T13:54:54Z ERROR status=502 path=/search user=1054 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:55:55Z INFO status=301 path=/api/orders user=1055 msg=\"missing page requested\"\n2024-06-15T13:56:56Z INFO status=200 path=/api/users user=1056 msg=\"gateway returned bad response\"\n2024-06-15T13:57:57Z INFO status=200 path=/health user=1057 msg=\"database pool exhausted\"\n2024-06-15T13:58:58Z WARN status=404 path=/checkout user=1058 msg=\"cache miss served from origin\"\n2024-06-15T13:59:59Z ERROR status=502 path=/search user=1059 msg=\"client disconnected early\"\n2024-06-15T13:00:00Z ERROR status=500 path=/api/orders user=1060 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:01:01Z INFO status=200 path=/api/users user=1061 msg=\"missing page requested\"\n2024-06-15T13:02:02Z ERROR status=502 path=/health user=1062 msg=\"gateway returned bad response\"\n2024-06-15T13:03:03Z INFO status=301 path=/checkout user=1063 msg=\"database pool exhausted\"\n2024-06-15T13:04:04Z INFO status=200 path=/search user=1064 msg=\"cache miss served from origin\"\n2024-06-15T13:05:05Z INFO status=200 path=/api/orders user=1065 msg=\"client disconnected early\"\n2024-06-15T13:06:06Z WARN status=404 path=/api/users user=1066 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:07:07Z ERROR status=502 path=/health user=1067 msg=\"missing page requested\"\n2024-06-15T13:08:08Z ERROR status=500 path=/checkout user=1068 msg=\"gateway returned bad response\"\n2024-06-15T13:09:09Z INFO status=200 path=/search user=1069 msg=\"database pool exhausted\"\n2024-06-15T13:10:10Z ERROR status=502 path=/api/orders user=1070 msg=\"cache miss served from origin\"\n2024-06-15T13:11:11Z INFO status=301 path=/api/users user=1071 msg=\"client disconnected early\"\n2024-06-15T13:12:12Z INFO status=200 path=/health user=1072 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:13:13Z INFO status=200 path=/checkout user=1073 msg=\"missing page requested\"\n2024-06-15T13:14:14Z WARN status=404 path=/search user=1074 msg=\"gateway returned bad response\"\n2024-06-15T13:15:15Z ERROR status=502 path=/api/orders user=1075 msg=\"database pool exhausted\"\n2024-06-15T13:16:16Z ERROR status=500 path=/api/users user=1076 msg=\"cache miss served from origin\"\n2024-06-15T13:17:17Z INFO status=200 path=/health user=1077 msg=\"client disconnected early\"\n2024-06-15T13:18:18Z ERROR status=502 path=/checkout user=1078 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:19:19Z INFO status=301 path=/search user=1079 msg=\"missing page requested\"\n2024-06-15T13:20:20Z INFO status=200 path=/api/orders user=1080 msg=\"gateway returned bad response\"\n2024-06-15T13:21:21Z INFO status=200 path=/api/users user=1081 msg=\"database pool exhausted\"\n2024-06-15T13:22:22Z WARN status=404 path=/health user=1082 msg=\"cache miss served from origin\"\n2024-06-15T13:23:23Z ERROR status=502 path=/checkout user=1083 msg=\"client disconnected early\"\n2024-06-15T13:24:24Z ERROR status=500 path=/search user=1084 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:25:25Z INFO status=200 path=/api/orders user=1085 msg=\"missing page requested\"\n2024-06-15T13:26:26Z ERROR status=502 path=/api/users user=1086 msg=\"gateway returned bad response\"\n2024-06-15T13:27:27Z INFO status=301 path=/health user=1087 msg=\"database pool exhausted\"\n2024-06-15T13:28:28Z INFO status=200 path=/checkout user=1088 msg=\"cache miss served from origin\"\n2024-06-15T13:29:29Z INFO status=200 path=/search user=1089 msg=\"client disconnected early\"\n2024-06-15T13:30:30Z WARN status=404 path=/api/orders user=1090 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:31:31Z ERROR status=502 path=/api/users user=1091 msg=\"missing page requested\"\n2024-06-15T13:32:32Z ERROR status=500 path=/health user=1092 msg=\"gateway returned bad response\"\n2024-06-15T13:33:33Z INFO status=200 path=/checkout user=1093 msg=\"database pool exhausted\"\n2024-06-15T13:34:34Z ERROR status=502 path=/search user=1094 msg=\"cache miss served from origin\"\n2024-06-15T13:35:35Z INFO status=301 path=/api/orders user=1095 msg=\"client disconnected early\"\n2024-06-15T13:36:36Z INFO status=200 path=/api/users user=1096 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:37:37Z INFO status=200 path=/health user=1097 msg=\"missing page requested\"\n2024-06-15T13:38:38Z WARN status=404 path=/checkout user=1098 msg=\"gateway returned bad response\"\n2024-06-15T13:39:39Z ERROR status=502 path=/search user=1099 msg=\"database pool exhausted\"\n2024-06-15T13:40:40Z ERROR status=500 path=/api/orders user=1100 msg=\"cache miss served from origin\"\n2024-06-15T13:41:41Z INFO status=200 path=/api/users user=1101 msg=\"client disconnected early\"\n2024-06-15T13:42:42Z ERROR status=502 path=/health user=1102 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:43:43Z INFO status=301 path=/checkout user=1103 msg=\"missing page requested\"\n2024-06-15T13:44:44Z INFO status=200 path=/search user=1104 msg=\"gateway returned bad response\"\n2024-06-15T13:45:45Z INFO status=200 path=/api/orders user=1105 msg=\"database pool exhausted\"\n2024-06-15T13:46:46Z WARN status=404 path=/api/users user=1106 msg=\"cache miss served from origin\"\n2024-06-15T13:47:47Z ERROR status=502 path=/health user=1107 msg=\"client disconnected early\"\n2024-06-15T13:48:48Z ERROR status=500 path=/checkout user=1108 msg=\"upstream timeout talking to orders\"\n2024-06-15T13:49:49Z INFO status=200 path=/search user=1109 msg=\"missing page requested\""
+      ],
+      "task_types": [
+        "summarization",
+        "extraction"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:int8_fallback",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "int8_fallback"
+        ]
+      ],
+      "planned_llm_calls": 2
+    },
+    "SEG-2": {
+      "clauses": [
+        "Summarize the quarterly engineering report for executive leadership.",
+        "Focus on the major reliability milestones achieved during Q3.",
+        "Highlight any incidents that caused customer-facing downtime.",
+        "Include the root causes identified during postmortems.",
+        "Keep the tone neutral and factual throughout.",
+        "Avoid mentioning internal team names or individual contributors.",
+        "Limit the entire summary to three short paragraphs.",
+        "Use plain language suitable for non-technical stakeholders.",
+        "Emphasize concrete metrics such as latency and uptime percentages.",
+        "Do not include speculative future roadmap items."
+      ],
+      "task_types": [
+        "summarization",
+        "unknown",
+        "unknown",
+        "summarization",
+        "unknown",
+        "unknown",
+        "summarization",
+        "unknown",
+        "unknown",
+        "unknown"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "SEG-3": {
+      "clauses": [
+        "Explain the research and development budget for",
+        "year."
+      ],
+      "task_types": [
+        "summarization",
+        "unknown"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    }
+  },
+  "_meta": {
+    "reason": "initial baseline on test-v2",
+    "commit": "6894420",
+    "updated_at": "2026-12-17T03:33:34.314329+00:00",
+    "flags_off": true,
+    "prompt_count": 46
+  }
+}

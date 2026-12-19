@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import difflib
 import hashlib
+import json
+import os
 import re
 import threading
 import time
@@ -16,6 +18,7 @@ from typing import Callable, Literal
 
 import pynvml
 
+from classifier.segment import segment
 from DAG.decompose import (
     GenerationResult,
     generate_int8,
@@ -39,6 +42,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 EVALUATION_DIR = PROJECT_ROOT / "evaluation"
 RUNS_CSV = EVALUATION_DIR / "benchmark_runs.csv"
 SAMPLES_CSV = EVALUATION_DIR / "benchmark_samples.csv"
+ANSWERS_JSONL = EVALUATION_DIR / "benchmark_answers.jsonl"
 # Protocol defaults: one warm-up, five measured repeats, pinned sampling, and
 # a 30 s idle baseline. See benchmark_protocol.py for the full runner.
 IDLE_BASELINE_SECONDS = 30.0
@@ -108,6 +112,7 @@ class BenchmarkOutcome:
     llm_output_tokens: int = 0
     llm_stats: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     truncated: bool = False
+    pass_flag: bool = False
     pipeline_result: PipelineResult | None = None
     generation: GenerationResult | None = None
 
@@ -571,6 +576,13 @@ def run_benchmark(
     llm_input_tokens, llm_output_tokens = get_llm_token_counts()
     llm_stats = get_llm_call_stats()
     truncated = _outcome_truncated(pipeline_result, generation)
+    clauses = segment(clean_prompt)
+    pass_flag = bool(
+        not error
+        and not truncated
+        and answer.strip()
+        and (not clauses or all(item_covered(answer, cl) for cl in clauses))
+    )
 
     duration_seconds = time.perf_counter() - started
     metrics = sampler.stop(duration_seconds)
@@ -596,6 +608,7 @@ def run_benchmark(
         llm_output_tokens=llm_output_tokens,
         llm_stats=llm_stats,
         truncated=truncated,
+        pass_flag=pass_flag,
         pipeline_result=pipeline_result,
         generation=generation,
     )
@@ -627,6 +640,14 @@ RUN_FIELDS = [
     "synthesis_rounds",
     "warning_count",
     "error",
+    "pass_flag",
+    "raw_success",
+    "route",
+    "call_count",
+    "tokens_per_node",
+    "synthesis_flag",
+    "fallback_flag",
+    "energy_source",
 ]
 SAMPLE_FIELDS = ["run_id", "prompt_hash", "mode", *TelemetrySample.__dataclass_fields__]
 _CSV_LOCK = threading.Lock()
@@ -648,6 +669,32 @@ def _append_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+def _outcome_route_fields(outcome: BenchmarkOutcome) -> dict[str, object]:
+    if outcome.mode == "normal":
+        route = "INT8:normal"
+        tokens_per_node = [outcome.output_tokens]
+        fallback_flag = False
+    elif outcome.pipeline_result and outcome.pipeline_result.task_results:
+        tasks = outcome.pipeline_result.task_results
+        route = "+".join(f"{t.engine}:{t.resolved_via}" for t in tasks)
+        tokens_per_node = [t.generated_tokens for t in tasks]
+        fallback_flag = any(t.resolved_via == "int8_fallback" for t in tasks)
+    else:
+        route = "none"
+        tokens_per_node = []
+        fallback_flag = False
+    return {
+        "pass_flag": outcome.pass_flag,
+        "raw_success": outcome.success,
+        "route": route,
+        "call_count": outcome.llm_calls,
+        "tokens_per_node": json.dumps(tokens_per_node),
+        "synthesis_flag": outcome.synthesis_rounds > 0,
+        "fallback_flag": fallback_flag,
+        "energy_source": outcome.metrics.energy_source,
+    }
+
+
 def save_outcome(outcome: BenchmarkOutcome, samples: list[TelemetrySample]) -> None:
     metrics = asdict(outcome.metrics)
     run_row = {
@@ -663,6 +710,7 @@ def save_outcome(outcome: BenchmarkOutcome, samples: list[TelemetrySample]) -> N
         "synthesis_rounds": outcome.synthesis_rounds,
         "warning_count": len(outcome.warnings),
         "error": outcome.error,
+        **_outcome_route_fields(outcome),
     }
     sample_rows = [
         {
@@ -676,6 +724,20 @@ def save_outcome(outcome: BenchmarkOutcome, samples: list[TelemetrySample]) -> N
     with _CSV_LOCK:
         _append_csv(RUNS_CSV, RUN_FIELDS, [run_row])
         _append_csv(SAMPLES_CSV, SAMPLE_FIELDS, sample_rows)
+        ANSWERS_JSONL.parent.mkdir(parents=True, exist_ok=True)
+        with ANSWERS_JSONL.open("a", encoding="utf-8") as ans_stream:
+            ans_stream.write(
+                json.dumps(
+                    {
+                        "run_id": outcome.run_id,
+                        "prompt_hash": outcome.prompt_hash,
+                        "mode": outcome.mode,
+                        "answer": outcome.answer,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
 
 
 def latest_opposite_run(
@@ -802,6 +864,32 @@ def item_covered(answer: str, item: str) -> bool:
         is not None
     )
     return hits / len(keywords) >= 0.5
+
+
+def check_log_ground_truth(
+    answer: str,
+    ground_truth_path: Path | None = None,
+) -> dict[str, object]:
+    """Score log-analysis answers against ground_truth.json (e.g. E1001:4)."""
+    candidates = [
+        ground_truth_path,
+        EVALUATION_DIR / "data" / "ground_truth.json",
+        PROJECT_ROOT / "ground_truth.json",
+    ]
+    path = next((p for p in candidates if p is not None and p.exists()), None)
+    if path is None:
+        return {"exact_match": False, "matched": {}, "missing": ["ground_truth.json_missing"]}
+    expected: dict[str, int] = json.loads(path.read_text(encoding="utf-8"))
+    matched: dict[str, bool] = {}
+    missing: list[str] = []
+    for code, count in expected.items():
+        pat_after = re.compile(rf"\b{re.escape(code)}\b[^\n\d]{{0,30}}\b{count}\b")
+        pat_before = re.compile(rf"\b{count}\b[^\n]{{0,20}}\b{re.escape(code)}\b")
+        ok = bool(pat_after.search(answer) or pat_before.search(answer))
+        matched[code] = ok
+        if not ok:
+            missing.append(code)
+    return {"exact_match": not missing, "matched": matched, "missing": missing}
 
 
 def comparison_checklist(middleware_outcome: BenchmarkOutcome) -> list[str]:

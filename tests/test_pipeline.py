@@ -2064,3 +2064,254 @@ def test_sentence_start_then_plan_is_sequential():
     )
 
     assert plan == ("Extract the action items", "provide a brief recap of the meeting.", True)
+
+
+def test_leaf_payload_slice_off_keeps_full_payload(monkeypatch):
+    monkeypatch.delenv("ROUGE_LEAF_SLICE_LINES", raising=False)
+    payload = "\n".join(f"line {i}" for i in range(110))
+    code_node = DecompNode(
+        node_id="n0",
+        text="write a script that parses log lines",
+        intent_type="complex",
+        token_length=10,
+        depth=1,
+        atomic=True,
+        task_type="code_generation",
+        payload=payload,
+    )
+    prompt = pipeline._leaf_prompt(code_node, [])
+    assert "line 109" in prompt
+    assert "Payload summary:" not in prompt
+
+
+def test_leaf_payload_slice_on_slices_code_and_schema_keeps_sum_ext(monkeypatch):
+    monkeypatch.setenv("ROUGE_LEAF_SLICE_LINES", "15")
+    payload = "\n".join(f"line {i}" for i in range(110))
+
+    code_node = DecompNode(
+        node_id="n0",
+        text="write a script that parses log lines",
+        intent_type="complex",
+        token_length=10,
+        depth=1,
+        atomic=True,
+        task_type="code_generation",
+        payload=payload,
+    )
+    schema_node = DecompNode(
+        node_id="n1",
+        text="define a JSON schema for these log lines",
+        intent_type="complex",
+        token_length=10,
+        depth=1,
+        atomic=True,
+        task_type="unknown",
+        payload=payload,
+    )
+    sum_node = DecompNode(
+        node_id="n2",
+        text="summarize the log lines",
+        intent_type="simple",
+        token_length=10,
+        depth=1,
+        atomic=True,
+        task_type="summarization",
+        payload=payload,
+    )
+    ext_node = DecompNode(
+        node_id="n3",
+        text="extract error codes from the log lines",
+        intent_type="simple",
+        token_length=10,
+        depth=1,
+        atomic=True,
+        task_type="extraction",
+        payload=payload,
+    )
+
+    code_prompt = pipeline._leaf_prompt(code_node, [])
+    schema_prompt = pipeline._leaf_prompt(schema_node, [])
+    sum_prompt = pipeline._leaf_prompt(sum_node, [])
+    ext_prompt = pipeline._leaf_prompt(ext_node, [])
+
+    assert "Payload summary: 110 lines total; showing first 15 sample lines." in code_prompt
+    assert "line 14" in code_prompt
+    assert "line 15" not in code_prompt
+    assert "Payload summary: 110 lines total; showing first 15 sample lines." in schema_prompt
+    assert "line 109" in sum_prompt
+    assert "line 109" in ext_prompt
+
+
+def test_leaf_payload_slice_chunks_oversized_leaf_without_413(monkeypatch):
+    monkeypatch.setenv("ROUGE_LEAF_SLICE_LINES", "15")
+    monkeypatch.setenv("ROUGE_BREAKEVEN", "0")
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "1")
+    payload = "\n".join(f"2026-12-09T10:00:{i%60:02d}Z ERROR gateway E1001 fail" for i in range(60))
+
+    monkeypatch.setattr(
+        pipeline,
+        "classify",
+        lambda *a, **kw: classification("simple"),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "decompose",
+        lambda root, *a, **kw: DecompNode(
+            node_id="root",
+            text="summarize the log",
+            intent_type="simple",
+            token_length=root.token_length,
+            depth=0,
+            atomic=True,
+            resolved_via="leaf",
+            task_type="summarization",
+            payload=payload,
+        ),
+    )
+
+    def fake_count(prompt, **kwargs):
+        lines = len(prompt.splitlines())
+        return TokenCountResult(
+            input_tokens=lines * 100,
+            context_size=8192,
+            safety_margin_tokens=128,
+            available_output_tokens=1024,
+            reserved_output_tokens=256,
+            fits=lines <= 40,
+        )
+
+    calls = []
+
+    def fake_gen(prompt, **kwargs):
+        calls.append(kwargs.get("request_id"))
+        assert len(prompt.splitlines()) <= 40
+        return GenerationResult(
+            response="chunk ok",
+            input_tokens=100,
+            generated_tokens=10,
+            max_tokens_used=256,
+            context_size=8192,
+        )
+
+    monkeypatch.setattr(pipeline, "count_int8_tokens", fake_count)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_gen)
+    monkeypatch.setattr(pipeline, "generate_int8", fake_gen)
+
+    res = pipeline.run_pipeline(f"summarize the log\n\n{payload}")
+    assert res.final_answer == "chunk ok"
+    assert any(":c0" in str(c) for c in calls)
+    assert any(":reduce" in str(c) for c in calls)
+
+
+def test_fix_concat_off_keeps_original_prompt_in_synthesis(monkeypatch):
+    monkeypatch.delenv("ROUGE_FIX_CONCAT", raising=False)
+    tasks = [
+        pipeline.TaskResult(
+            node_id="a",
+            instruction="summarize the log",
+            response="Two errors occurred.",
+            resolved_via="leaf",
+        )
+    ]
+    prompt = pipeline._synthesis_prompt("FULL ORIGINAL PAYLOAD " * 50, tasks)
+    assert "original_prompt" in prompt
+    assert "FULL ORIGINAL PAYLOAD" in prompt
+
+
+def test_fix_concat_on_skips_additive_and_synthesizes_dependent(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
+
+    additive_node = DecompNode(
+        node_id="b",
+        text="write a Python function",
+        intent_type="complex",
+        token_length=5,
+        depth=1,
+        atomic=True,
+    )
+    dependent_node = DecompNode(
+        node_id="b",
+        text="rewrite the summary as a short poem",
+        intent_type="complex",
+        token_length=7,
+        depth=1,
+        atomic=True,
+        dependencies=["a"],
+    )
+    assert pipeline._node_needs_synthesis(additive_node) is False
+    assert pipeline._node_needs_synthesis(dependent_node) is True
+
+    tasks = [
+        pipeline.TaskResult(
+            node_id="a",
+            instruction="summarize",
+            response="Gateway timed out twice and recovered after pool reset.",
+            resolved_via="leaf",
+            generated_tokens=10,
+        )
+    ]
+    synth_prompt = pipeline._synthesis_prompt("HUGE PAYLOAD " * 500, tasks)
+    assert "original_prompt" not in synth_prompt
+    assert "HUGE PAYLOAD" not in synth_prompt
+    assert len(synth_prompt.split()) < 2 * 25
+
+
+def test_fix_concat_on_skips_predictable_rescue(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_BREAKEVEN", "0")
+
+    monkeypatch.setattr(pipeline, "classify", lambda *a, **kw: classification("mixed_intent"))
+    leaf_a = DecompNode(
+        node_id="a",
+        text="list the errors",
+        intent_type="simple",
+        token_length=4,
+        depth=1,
+        atomic=True,
+        resolved_via="leaf",
+        task_type="extraction",
+    )
+    leaf_b = DecompNode(
+        node_id="b",
+        text="rewrite it briefly",
+        intent_type="complex",
+        token_length=4,
+        depth=1,
+        atomic=True,
+        resolved_via="leaf",
+        dependencies=["a"],
+        task_type="creative_writing",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "decompose",
+        lambda root, *a, **kw: DecompNode(
+            node_id="root",
+            text=root.text,
+            intent_type="mixed",
+            token_length=root.token_length,
+            depth=0,
+            resolved_via="decomposed",
+            children=[leaf_a, leaf_b],
+        ),
+    )
+
+    synth_called = []
+    monkeypatch.setattr(pipeline, "_synthesize", lambda *a, **kw: synth_called.append(True))
+
+    def fake_gen(prompt, **kwargs):
+        return GenerationResult(
+            response="- item 1\n- item 2\n- item 3\n- item 4",
+            input_tokens=20,
+            generated_tokens=16,
+            max_tokens_used=256,
+            context_size=8192,
+        )
+
+    monkeypatch.setattr(pipeline, "generate_int4", fake_gen)
+    monkeypatch.setattr(pipeline, "generate_int8", fake_gen)
+
+    res = pipeline.run_pipeline("list the errors and rewrite it briefly")
+    assert not synth_called
+    assert any("predictable rescue" in w for w in res.warnings)

@@ -159,6 +159,46 @@ def _leaf_min_tokens(node: DecompNode) -> int:
     return min(value, _leaf_max_tokens(node))
 
 
+def _leaf_slice_lines() -> int:
+    """Optional payload line cap for code/schema leaves (0 = off)."""
+    raw = os.getenv("ROUGE_LEAF_SLICE_LINES")
+    if raw in (None, ""):
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+_SCHEMA_LEAF_TRIGGER = re.compile(
+    r"\b(?:schema|json\s+schema|ddl|sql\s+table|format\s+spec)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_slice_leaf(node: DecompNode) -> bool:
+    """True when ROUGE_LEAF_SLICE_LINES > 0 and node is code or schema-type."""
+    if _leaf_slice_lines() <= 0:
+        return False
+    if node.task_type in ("summarization", "extraction"):
+        return False
+    if node.task_type == "code_generation":
+        return True
+    return bool(_SCHEMA_LEAF_TRIGGER.search(node.text))
+
+
+def _slice_payload(payload: str, max_lines: int) -> str:
+    """Return a short summary plus the first max_lines of payload."""
+    lines = payload.splitlines()
+    if len(lines) <= max_lines:
+        return payload
+    sample = "\n".join(lines[:max_lines])
+    return (
+        f"Payload summary: {len(lines)} lines total; "
+        f"showing first {max_lines} sample lines.\n{sample}"
+    )
+
+
 # Synthesis is only justified when a dependency is transformative: the
 # downstream task must combine, compare, or reshape upstream results. Merely
 # having an edge (a "then" clause, a pronoun) does not justify re-reading every
@@ -187,10 +227,31 @@ def _synthesis_policy() -> str:
     return "auto" if _switch("ROUGE_SKIP_SYNTHESIS") else "always"
 
 
+_DEPENDENT_REF = re.compile(
+    r"\b(?:it|that|the\s+summary|rewrite\s+(?:the|that|it)|"
+    r"based\s+on\s+(?:the|that|it|them|above))\b",
+    re.IGNORECASE,
+)
+
+
 def _node_needs_synthesis(node: DecompNode) -> bool:
-    return bool(node.dependencies) and bool(
-        _TRANSFORMATIVE_TASK.search(node.text)
-    )
+    if not node.dependencies:
+        return False
+    if _TRANSFORMATIVE_TASK.search(node.text):
+        return True
+    if _switch("ROUGE_FIX_CONCAT", default_on=False):
+        return bool(_DEPENDENT_REF.search(node.text))
+    return False
+
+
+def _predictable_synthesis_rescue(tasks: list[TaskResult]) -> bool:
+    """True when rescue heuristics would predictably discard synthesis output."""
+    if len(_leaf_list_items(tasks)) >= 4:
+        return True
+    leaf_chars = sum(len(task.response) for task in tasks)
+    # ~4 chars/token: if max synthesis budget cannot reach the length floor,
+    # the condensed check would discard the synthesis result anyway.
+    return leaf_chars > 0 and (FINAL_MAX_TOKENS * 4) < (SYNTHESIS_LENGTH_RATIO_FLOOR * leaf_chars)
 
 
 _COUNT_TRIGGER = re.compile(
@@ -366,15 +427,18 @@ def _executable_nodes(node: DecompNode) -> list[DecompNode]:
 
 
 def _synthesis_prompt(original_prompt: str, tasks: list[TaskResult]) -> str:
+    ordered = [
+        {
+            "task": task.instruction,
+            "result": task.response,
+        }
+        for task in tasks
+    ]
+    if _switch("ROUGE_FIX_CONCAT", default_on=False):
+        return json.dumps({"ordered_task_results": ordered}, ensure_ascii=False, indent=2)
     payload = {
         "original_prompt": original_prompt,
-        "ordered_task_results": [
-            {
-                "task": task.instruction,
-                "result": task.response,
-            }
-            for task in tasks
-        ],
+        "ordered_task_results": ordered,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
@@ -393,10 +457,13 @@ def _leaf_prompt(
     every leaf multiplies input tokens by the leaf count.
     """
     parts = [f"Current task:\n{node.text}"]
-    if node.payload:
-        parts.append(f"Payload/context:\n{node.payload}")
+    payload_text = node.payload
+    if payload_text and _should_slice_leaf(node):
+        payload_text = _slice_payload(payload_text, _leaf_slice_lines())
+    if payload_text:
+        parts.append(f"Payload/context:\n{payload_text}")
     if _needs_counting(node.text) and _switch("ROUGE_COUNT_FACTS"):
-        facts = _count_facts(node.payload)
+        facts = _count_facts(payload_text)
         if facts:
             parts.append(
                 "Deterministic counts computed from the payload "
@@ -1246,17 +1313,144 @@ def run_pipeline(
         task.node_id: task for task in task_results
     }
 
+    def _split_payload_to_fit(
+        node: DecompNode,
+        dependency_results: list[TaskResult],
+        sys_prompt: str,
+        max_tok: int,
+    ) -> list[str]:
+        chunks = [node.payload]
+        while True:
+            too_big = None
+            for idx, chunk in enumerate(chunks):
+                probe_node = DecompNode(
+                    node_id=node.node_id,
+                    text=node.text,
+                    intent_type=node.intent_type,
+                    token_length=node.token_length,
+                    depth=node.depth,
+                    atomic=node.atomic,
+                    dependencies=node.dependencies,
+                    task_type=node.task_type,
+                    payload=chunk,
+                )
+                probe_prompt = _leaf_prompt(probe_node, dependency_results)
+                if not count_int8_tokens(
+                    probe_prompt,
+                    system_prompt=sys_prompt,
+                    reserved_output_tokens=max_tok,
+                    safety_margin_tokens=SAFETY_MARGIN_TOKENS,
+                ).fits:
+                    too_big = idx
+                    break
+            if too_big is None:
+                return chunks
+            if len(chunks) >= MAX_REDUCTION_CHUNKS:
+                raise PipelineExecutionError(
+                    "leaf execution",
+                    f"{node.node_id}: payload exceeds context even after {MAX_REDUCTION_CHUNKS} chunks",
+                )
+            lines = chunks[too_big].splitlines()
+            if len(lines) >= 2:
+                mid = len(lines) // 2
+                left = "\n".join(lines[:mid]).strip()
+                right = "\n".join(lines[mid:]).strip()
+            else:
+                left, right = _split_text(chunks[too_big])
+            if not left or not right:
+                raise PipelineExecutionError(
+                    "leaf execution",
+                    f"{node.node_id}: unsplittable payload chunk exceeds context",
+                )
+            chunks[too_big : too_big + 1] = [left, right]
+
     def _run_leaf_request(
         node: DecompNode, dependency_results: list[TaskResult]
     ) -> tuple[GenerationResult, str]:
         engine = _engine_for_node(node)
         run_generate = generate_int4 if engine == "INT4" else generate_int8
+        prompt = _leaf_prompt(node, dependency_results)
+        sys_prompt = _leaf_system_prompt(node)
+        max_tok = _leaf_max_tokens(node)
+        min_tok = _leaf_min_tokens(node)
+        if _leaf_slice_lines() > 0 and node.payload:
+            fit = count_int8_tokens(
+                prompt,
+                system_prompt=sys_prompt,
+                reserved_output_tokens=max_tok,
+                safety_margin_tokens=SAFETY_MARGIN_TOKENS,
+            )
+            if not fit.fits:
+                chunks = _split_payload_to_fit(node, dependency_results, sys_prompt, max_tok)
+                chunk_tasks: list[TaskResult] = []
+                total_in = 0
+                total_out = 0
+                for idx, chunk in enumerate(chunks):
+                    c_node = DecompNode(
+                        node_id=f"{node.node_id}_c{idx}",
+                        text=node.text,
+                        intent_type=node.intent_type,
+                        token_length=node.token_length,
+                        depth=node.depth,
+                        atomic=node.atomic,
+                        dependencies=node.dependencies,
+                        task_type=node.task_type,
+                        payload=chunk,
+                    )
+                    c_gen = run_generate(
+                        _leaf_prompt(c_node, dependency_results),
+                        request_id=f"{run_id}:leaf:{node.node_id}:c{idx}",
+                        system_prompt=sys_prompt,
+                        max_tokens=max_tok,
+                        min_tokens=min_tok,
+                        purpose="leaf",
+                    )
+                    total_in += c_gen.input_tokens
+                    total_out += c_gen.generated_tokens
+                    chunk_tasks.append(
+                        _task_from_generation(
+                            node_id=c_node.node_id,
+                            instruction=f"{node.text} (chunk {idx + 1}/{len(chunks)})",
+                            resolved_via=node.resolved_via or "leaf",
+                            generation=c_gen,
+                            engine=engine,
+                        )
+                    )
+                if len(chunk_tasks) == 1:
+                    return (
+                        GenerationResult(
+                            response=chunk_tasks[0].response,
+                            input_tokens=total_in,
+                            generated_tokens=total_out,
+                            max_tokens_used=max_tok,
+                            context_size=CONTEXT_SIZE,
+                        ),
+                        engine,
+                    )
+                red_gen = run_generate(
+                    _reduction_prompt(chunk_tasks),
+                    request_id=f"{run_id}:leaf:{node.node_id}:reduce",
+                    system_prompt=REDUCTION_SYSTEM_PROMPT,
+                    max_tokens=max_tok,
+                    min_tokens=min_tok,
+                    purpose="leaf",
+                )
+                return (
+                    GenerationResult(
+                        response=red_gen.response,
+                        input_tokens=total_in + red_gen.input_tokens,
+                        generated_tokens=total_out + red_gen.generated_tokens,
+                        max_tokens_used=red_gen.max_tokens_used,
+                        context_size=red_gen.context_size,
+                    ),
+                    engine,
+                )
         generation = run_generate(
-            _leaf_prompt(node, dependency_results),
+            prompt,
             request_id=f"{run_id}:leaf:{node.node_id}",
-            system_prompt=_leaf_system_prompt(node),
-            max_tokens=_leaf_max_tokens(node),
-            min_tokens=_leaf_min_tokens(node),
+            system_prompt=sys_prompt,
+            max_tokens=max_tok,
+            min_tokens=min_tok,
             purpose="leaf",
         )
         return generation, engine
@@ -1352,11 +1546,18 @@ def run_pipeline(
 
     synthesis_rounds = 0
     final_generation: GenerationResult | None = None
+    fix_concat = _switch("ROUGE_FIX_CONCAT", default_on=False)
     synthesis_policy = _synthesis_policy()
-    needs_synthesis = synthesis_policy == "always" or (
-        synthesis_policy == "auto"
-        and any(_node_needs_synthesis(node) for node in executable_nodes)
-    )
+    if fix_concat:
+        needs_synthesis = (
+            synthesis_policy != "never"
+            and any(_node_needs_synthesis(node) for node in executable_nodes)
+        )
+    else:
+        needs_synthesis = synthesis_policy == "always" or (
+            synthesis_policy == "auto"
+            and any(_node_needs_synthesis(node) for node in executable_nodes)
+        )
     if len(task_results) == 1:
         final_answer = task_results[0].response
     elif not needs_synthesis:
@@ -1368,6 +1569,14 @@ def run_pipeline(
         warnings.append(
             "Additive deliverables joined without synthesis "
             f"(policy={synthesis_policy})."
+        )
+    elif fix_concat and _predictable_synthesis_rescue(task_results):
+        logger.info("synthesis_skipped_predictable_rescue id=%s", run_id)
+        final_answer = "\n\n".join(
+            f"### {task.instruction}\n{task.response}" for task in task_results
+        )
+        warnings.append(
+            "Synthesis skipped (predictable rescue); concatenated leaf answers used instead."
         )
     else:
         try:

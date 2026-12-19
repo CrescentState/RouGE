@@ -10,7 +10,15 @@ lines) is split off before clause typing. It is payload/context, not an
 instruction, so it must never become a routable clause.
 """
 from __future__ import annotations
+import os
 import re
+
+
+def _fix_segmentation_enabled() -> bool:
+    raw = os.getenv("ROUGE_FIX_SEGMENTATION")
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 _CONNECTORS = re.compile(
     r"(?:,\s*|\s+)(?:and then|and also|also|additionally|then|besides|"
@@ -30,6 +38,15 @@ _TASK_VERBS = (
 _TASK_VERB_SET = frozenset(_TASK_VERBS.split("|"))
 _PLAIN_AND_TASK = re.compile(
     rf"\s+and\s+(?=(?:{_TASK_VERBS})\b)",
+    re.IGNORECASE,
+)
+_CONNECTORS_FIXED = re.compile(
+    rf"(?:,\s*|\s+)(?:and then|and also|also|additionally|then|besides|"
+    rf"after that|furthermore|moreover|next(?=[,\s]+(?:{_TASK_VERBS})\b))(?:\s+)",
+    re.IGNORECASE,
+)
+_NOUN_MODIFIER_PREFIX = re.compile(
+    r"\b(?:the|a|an|this|that|our|their|your|its)\s+[a-z]+\s*$",
     re.IGNORECASE,
 )
 
@@ -70,6 +87,10 @@ _LOG_LINE = re.compile(
     r"^\s*(?:\[?\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}"
     r"(?:[.,]\d+)?\]?|\[?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?)\b"
 )
+_LOG_LINE_FIXED = re.compile(
+    r"^\s*(?:\[?\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?|\[?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?)(?=\s|$)"
+)
 PAYLOAD_MIN_LOG_LINES = 3
 
 
@@ -83,8 +104,9 @@ def _log_run_start(prompt: str) -> int | None:
         offset += len(line)
     run_start: int | None = None
     run_length = 0
+    log_re = _LOG_LINE_FIXED if _fix_segmentation_enabled() else _LOG_LINE
     for index, line in enumerate(lines):
-        if _LOG_LINE.match(line):
+        if log_re.match(line):
             if run_length == 0:
                 run_start = offsets[index]
             run_length += 1
@@ -170,9 +192,52 @@ def _strip_leading_connector(piece: str) -> str:
         current = _LEADING_CONNECTOR.sub("", current).strip()
     return current
 
+def _split_plain_and_fixed(text: str) -> list[str]:
+    """Split on 'and <task_verb>' unless preceded by a noun-modifier phrase."""
+    parts: list[str] = []
+    start = 0
+    for match in _PLAIN_AND_TASK.finditer(text):
+        head = text[start : match.start()]
+        if _NOUN_MODIFIER_PREFIX.search(head):
+            continue
+        parts.append(head)
+        start = match.end()
+    if not parts:
+        return [text]
+    parts.append(text[start:])
+    return parts
+
+
+def _merge_fragments(clauses: list[str]) -> list[str]:
+    """Merge any clause < 4 words or lacking a task verb into its neighbour."""
+    if len(clauses) <= 1:
+        return clauses
+    merged: list[str] = []
+    pending = ""
+    for clause in clauses:
+        if pending:
+            clause = f"{pending} {clause}".strip()
+            pending = ""
+        is_frag = len(clause.split()) < 4 or not starts_with_task_verb(clause)
+        if is_frag:
+            if merged:
+                merged[-1] = f"{merged[-1]} {clause}".strip()
+            else:
+                pending = clause
+        else:
+            merged.append(clause)
+    if pending:
+        if merged:
+            merged[-1] = f"{merged[-1]} {pending}".strip()
+        else:
+            merged.append(pending)
+    return merged
+
+
 def _segment_instructions(prompt: str) -> list[str]:
     if not prompt.strip():
         return []
+    fix = _fix_segmentation_enabled()
     # mask protected regions so connectors inside them are invisible
     # rebuild the string by inserting tokens at match spans (avoids
     # masked.replace() corrupting duplicate quoted strings).
@@ -188,12 +253,39 @@ def _segment_instructions(prompt: str) -> list[str]:
     masked_parts.append(prompt[prev_end:])
     masked = "".join(masked_parts)
 
+    raw_sents = _SENT_SPLIT.split(masked)
+    if fix and len(raw_sents) > 1:
+        grouped_sents: list[str] = []
+        pending_ctx = ""
+        for sent in raw_sents:
+            stripped_sent = _strip_leading_connector(sent.strip())
+            if starts_with_task_verb(stripped_sent):
+                if pending_ctx:
+                    grouped_sents.append(f"{pending_ctx} {sent.strip()}".strip())
+                    pending_ctx = ""
+                else:
+                    grouped_sents.append(sent)
+            elif grouped_sents:
+                grouped_sents[-1] = f"{grouped_sents[-1]} {sent.strip()}".strip()
+            else:
+                pending_ctx = f"{pending_ctx} {sent.strip()}".strip() if pending_ctx else sent.strip()
+        if pending_ctx:
+            if grouped_sents:
+                grouped_sents[-1] = f"{grouped_sents[-1]} {pending_ctx}".strip()
+            else:
+                grouped_sents.append(pending_ctx)
+        raw_sents = grouped_sents
+
+    conn_re = _CONNECTORS_FIXED if fix else _CONNECTORS
     pieces: list[str] = []
-    for sent in _SENT_SPLIT.split(masked):
+    for sent in raw_sents:
         parts = []
-        for explicit_part in _CONNECTORS.split(sent):
+        for explicit_part in conn_re.split(sent):
             for comma_part in _split_comma_tasks(explicit_part):
-                parts.extend(_PLAIN_AND_TASK.split(comma_part))
+                if fix:
+                    parts.extend(_split_plain_and_fixed(comma_part))
+                else:
+                    parts.extend(_PLAIN_AND_TASK.split(comma_part))
         cleaned = []
         for part in parts:
             stripped = _strip_leading_connector(part.strip())
@@ -210,6 +302,8 @@ def _segment_instructions(prompt: str) -> list[str]:
         for tok, orig in keep.items():
             p = p.replace(tok, orig, 1)  # replace at most once per token
         out.append(p)
+    if fix:
+        out = _merge_fragments(out)
     return out
 
 
