@@ -14,7 +14,7 @@ import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, Literal, Sequence
 
 import pynvml
 
@@ -516,6 +516,21 @@ def _outcome_truncated(
     return any(flags)
 
 
+def compute_pass_flag(
+    answer: str,
+    *,
+    error: str = "",
+    truncated: bool = False,
+    clauses: Sequence[str] = (),
+) -> bool:
+    return bool(
+        not error
+        and not truncated
+        and answer.strip()
+        and (not clauses or all(item_covered(answer, cl) for cl in clauses))
+    )
+
+
 def run_benchmark(
     prompt: str,
     mode: ExecutionMode,
@@ -524,6 +539,7 @@ def run_benchmark(
     persist: bool = True,
     sampler_factory: Callable[[], TelemetrySampler] = TelemetrySampler,
     system_prompt: str = DIRECT_SYSTEM_PROMPT,
+    expected_clauses: Sequence[str] | None = None,
 ) -> BenchmarkOutcome:
     clean_prompt = prompt.strip()
     if not clean_prompt:
@@ -576,12 +592,12 @@ def run_benchmark(
     llm_input_tokens, llm_output_tokens = get_llm_token_counts()
     llm_stats = get_llm_call_stats()
     truncated = _outcome_truncated(pipeline_result, generation)
-    clauses = segment(clean_prompt)
-    pass_flag = bool(
-        not error
-        and not truncated
-        and answer.strip()
-        and (not clauses or all(item_covered(answer, cl) for cl in clauses))
+    clauses = list(expected_clauses) if expected_clauses is not None else segment(clean_prompt)
+    pass_flag = compute_pass_flag(
+        answer,
+        error=error,
+        truncated=truncated,
+        clauses=clauses,
     )
 
     duration_seconds = time.perf_counter() - started
@@ -890,6 +906,65 @@ def check_log_ground_truth(
         if not ok:
             missing.append(code)
     return {"exact_match": not missing, "matched": matched, "missing": missing}
+
+
+_LOG_STATUS_RE = re.compile(r"\bstatus=(\d{3})\b")
+_LOG_LEVEL_RE = re.compile(r"\b(ERROR|WARN|INFO)\b")
+_LOG_MSG_RE = re.compile(r'\bmsg="([^"]+)"')
+_ALPHA_WORD_RE = re.compile(r"\b[a-zA-Z]{2,}\b")
+
+
+def score_mixed_answer(answer: str, prompt: str) -> dict[str, object]:
+    """Score a mixed_prompt() answer against exact log status counts, top error msg, and summary."""
+    status_counts: Counter[int] = Counter()
+    error_msgs: Counter[str] = Counter()
+    all_msgs: Counter[str] = Counter()
+
+    for line in prompt.splitlines():
+        st_m = _LOG_STATUS_RE.search(line)
+        if not st_m:
+            continue
+        code = int(st_m.group(1))
+        status_counts[code] += 1
+        msg_m = _LOG_MSG_RE.search(line)
+        if msg_m:
+            msg = msg_m.group(1)
+            all_msgs[msg] += 1
+            lvl_m = _LOG_LEVEL_RE.search(line)
+            if code >= 500 or (lvl_m and lvl_m.group(1) == "ERROR"):
+                error_msgs[msg] += 1
+
+    msg_pool = error_msgs if error_msgs else all_msgs
+    top_msgs: list[str] = []
+    if msg_pool:
+        max_freq = max(msg_pool.values())
+        top_msgs = sorted(m for m, c in msg_pool.items() if c == max_freq)
+
+    status_checks: dict[int, bool] = {}
+    for code, count in sorted(status_counts.items()):
+        p1 = re.compile(rf"\b{code}\b[^\n\d]{{0,30}}\b{count}\b")
+        p2 = re.compile(rf"\b{count}\b[^\n]{{0,20}}\b{code}\b")
+        status_checks[code] = bool(p1.search(answer) or p2.search(answer))
+
+    status_counts_ok = bool(status_counts) and all(status_checks.values())
+    lowered = answer.lower()
+    top_error_message_ok = bool(top_msgs) and any(m.lower() in lowered for m in top_msgs)
+
+    # At least one prose paragraph with >= 20 alphabetic words (not just numbers/lists)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", answer) if p.strip()]
+    if not paragraphs and answer.strip():
+        paragraphs = [answer.strip()]
+    summary_paragraph_ok = any(len(_ALPHA_WORD_RE.findall(p)) >= 20 for p in paragraphs)
+
+    return {
+        "status_counts_ok": status_counts_ok,
+        "top_error_message_ok": top_error_message_ok,
+        "summary_paragraph_ok": summary_paragraph_ok,
+        "all_ok": status_counts_ok and top_error_message_ok and summary_paragraph_ok,
+        "status_checks": status_checks,
+        "expected_status_counts": dict(sorted(status_counts.items())),
+        "expected_top_error_messages": top_msgs,
+    }
 
 
 def comparison_checklist(middleware_outcome: BenchmarkOutcome) -> list[str]:

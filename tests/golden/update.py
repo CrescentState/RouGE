@@ -45,11 +45,34 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run with current env flags instead of forcing all flags OFF",
     )
+    parser.add_argument(
+        "--out",
+        default=str(EXPECTED_PATH),
+        help="Output JSON path (defaults to expected.json)",
+    )
+    parser.add_argument(
+        "--allow-list",
+        nargs="*",
+        default=None,
+        help="Optional subset of prompt IDs to write (used for expected_flags_on.json)",
+    )
     args = parser.parse_args(argv)
 
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = GOLDEN_DIR / out_path
+
     fresh = run_all(enforce_flags_off=not args.use_current_env)
-    if args.section != "all" and EXPECTED_PATH.exists():
-        existing = json.loads(EXPECTED_PATH.read_text(encoding="utf-8"))
+    if args.allow_list is not None:
+        allow = set(args.allow_list)
+        payload = {
+            "frozen": {k: v for k, v in fresh["frozen"].items() if k in allow},
+            "expected_to_change": {
+                k: v for k, v in fresh["expected_to_change"].items() if k in allow
+            },
+        }
+    elif args.section != "all" and out_path.exists():
+        existing = json.loads(out_path.read_text(encoding="utf-8"))
         existing[args.section] = fresh[args.section]
         payload = existing
     else:
@@ -63,9 +86,9 @@ def main(argv: list[str] | None = None) -> int:
         "prompt_count": len(payload["frozen"]) + len(payload["expected_to_change"]),
     }
 
-    EXPECTED_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(
-        f"Updated {EXPECTED_PATH} ({payload['_meta']['prompt_count']} prompts, "
+        f"Updated {out_path} ({payload['_meta']['prompt_count']} prompts, "
         f"commit={payload['_meta']['commit']}, reason={args.reason!r})"
     )
     return 0

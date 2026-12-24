@@ -1,5 +1,6 @@
 import json
 import sys, pathlib
+import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from classifier import classify
 from classifier import aggregate as aggregate_module
@@ -127,6 +128,12 @@ def test_mixed_table_totals_and_sql_query():
     assert r.aggregate_label == "mixed_intent"
 
 
+@pytest.fixture
+def fix_segmentation_off(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_SEGMENTATION", "0")
+
+
+@pytest.mark.usefixtures("fix_segmentation_off")
 def test_classify_embeds_clauses_in_one_batch(monkeypatch):
     calls = []
     fake_bank = {
@@ -198,3 +205,83 @@ def test_bank_vectors_cached_and_reused(monkeypatch, tmp_path):
     monkeypatch.setattr(aggregate_module, "_BANK", None)
     aggregate_module._load_bank()
     assert len(calls) > encoded_calls  # stale cache recomputes
+
+
+def test_classify_embeds_clauses_in_one_batch_flags_on(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_SEGMENTATION", "1")
+    calls = []
+    fake_bank = {
+        "summarization": [("sum", [1.0, 0.0])],
+        "extraction": [("ext", [0.0, 1.0])],
+    }
+    monkeypatch.setattr(aggregate_module, "_load_bank", lambda: fake_bank)
+    monkeypatch.setattr(aggregate_module, "get_backend", lambda: "minilm")
+
+    def fake_embed_many(texts):
+        calls.append(list(texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(aggregate_module, "embed_many", fake_embed_many)
+
+    # Sentences lacking task verbs stay merged in one clause under SEG-2
+    merged = aggregate_module.classify("First clause here. Second clause here.")
+    assert len(calls) == 1
+    assert len(calls[0]) == 1
+    assert len(merged.clauses) == 1
+
+    # Sentences with task verbs still split and embed in one batch of 2
+    calls.clear()
+    split_res = aggregate_module.classify(
+        "Summarize the incident log. Extract the error codes."
+    )
+    assert len(calls) == 1
+    assert len(calls[0]) == 2
+    assert len(split_res.clauses) == 2
+
+
+def test_minilm_fallback_logs_warning_and_sets_flag(monkeypatch, caplog):
+    import logging
+    import types
+    from classifier import embedder
+
+    orig = (
+        embedder._MODEL,
+        embedder._MODEL_ATTEMPTED,
+        embedder._WARMUP_COMPLETE,
+        embedder.FALLBACK_ACTIVE,
+        embedder.FALLBACK_REASON,
+        embedder._FALLBACK_WARNED,
+    )
+    try:
+        embedder._MODEL = None
+        embedder._MODEL_ATTEMPTED = False
+        embedder._WARMUP_COMPLETE = False
+        embedder.FALLBACK_ACTIVE = False
+        embedder.FALLBACK_REASON = None
+        embedder._FALLBACK_WARNED = False
+
+        class _BoomST:
+            def __init__(self, *args, **kwargs):
+                raise OSError("offline cache missing")
+
+        fake_mod = types.SimpleNamespace(SentenceTransformer=_BoomST)
+        monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+
+        with caplog.at_level(logging.WARNING, logger=embedder.__name__):
+            assert embedder.get_backend() == "hash-fallback"
+            assert embedder.get_backend() == "hash-fallback"
+
+        assert embedder.FALLBACK_ACTIVE is True
+        assert "offline cache missing" in (embedder.FALLBACK_REASON or "")
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "offline cache missing" in warnings[0].getMessage()
+    finally:
+        (
+            embedder._MODEL,
+            embedder._MODEL_ATTEMPTED,
+            embedder._WARMUP_COMPLETE,
+            embedder.FALLBACK_ACTIVE,
+            embedder.FALLBACK_REASON,
+            embedder._FALLBACK_WARNED,
+        ) = orig

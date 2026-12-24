@@ -49,6 +49,11 @@ _NOUN_MODIFIER_PREFIX = re.compile(
     r"\b(?:the|a|an|this|that|our|their|your|its)\s+[a-z]+\s*$",
     re.IGNORECASE,
 )
+_VERB_OBJECT_FOLLOWERS = re.compile(
+    r"^(?:the|a|an|this|that|these|those|my|your|its|his|her|our|their|"
+    r"all|every|each|some|any|no|out|up|down|in|on|off|to|for|from|with|about|them|it)\b",
+    re.IGNORECASE,
+)
 
 # A comma followed by an imperative verb is a task boundary when the text
 # before it is already an imperative task. This catches prompts that list
@@ -94,28 +99,53 @@ _LOG_LINE_FIXED = re.compile(
 PAYLOAD_MIN_LOG_LINES = 3
 
 
-def _log_run_start(prompt: str) -> int | None:
-    """Offset of the first run of PAYLOAD_MIN_LOG_LINES timestamped lines."""
+def _log_run_span(prompt: str) -> tuple[int, int] | None:
+    """Return ``(start, end)`` byte offsets of the first contiguous log run."""
     lines = prompt.splitlines(keepends=True)
     offsets: list[int] = []
     offset = 0
     for line in lines:
         offsets.append(offset)
         offset += len(line)
-    run_start: int | None = None
+    run_start_idx: int | None = None
     run_length = 0
     log_re = _LOG_LINE_FIXED if _fix_segmentation_enabled() else _LOG_LINE
     for index, line in enumerate(lines):
         if log_re.match(line):
             if run_length == 0:
-                run_start = offsets[index]
+                run_start_idx = index
             run_length += 1
             if run_length >= PAYLOAD_MIN_LOG_LINES:
-                return run_start
+                end_idx = index
+                probe = index + 1
+                while probe < len(lines):
+                    if log_re.match(lines[probe]):
+                        end_idx = probe
+                        probe += 1
+                    elif not lines[probe].strip():
+                        # Keep blank lines only if another log line follows.
+                        lookahead = probe + 1
+                        while lookahead < len(lines) and not lines[lookahead].strip():
+                            lookahead += 1
+                        if lookahead < len(lines) and log_re.match(lines[lookahead]):
+                            end_idx = lookahead
+                            probe = lookahead + 1
+                        else:
+                            break
+                    else:
+                        break
+                assert run_start_idx is not None
+                return offsets[run_start_idx], offsets[end_idx] + len(lines[end_idx])
         else:
-            run_start = None
+            run_start_idx = None
             run_length = 0
     return None
+
+
+def _log_run_start(prompt: str) -> int | None:
+    """Offset of the first run of PAYLOAD_MIN_LOG_LINES timestamped lines."""
+    span = _log_run_span(prompt)
+    return span[0] if span is not None else None
 
 
 def split_payload(prompt: str) -> tuple[str, str]:
@@ -123,8 +153,8 @@ def split_payload(prompt: str) -> tuple[str, str]:
 
     Payload starts at the earliest of: a labelled block, a fenced code block,
     an inline "below:/following:" marker, or a run of timestamped log lines.
-    Everything before it remains instruction text; everything from it onward
-    is context for execution only.
+    With ROUGE_FIX_SEGMENTATION=1, an unlabeled timestamped log run captures only
+    the contiguous log block so trailing instructions remain instruction text.
     """
     starts: list[int] = []
     label = _PAYLOAD_LABEL.search(prompt)
@@ -136,12 +166,18 @@ def split_payload(prompt: str) -> tuple[str, str]:
     inline = _INLINE_PAYLOAD_MARKER.search(prompt)
     if inline and prompt[inline.end():].strip():
         starts.append(inline.end())
-    log_start = _log_run_start(prompt)
-    if log_start is not None:
-        starts.append(log_start)
+    log_span = _log_run_span(prompt)
+    if log_span is not None:
+        starts.append(log_span[0])
     if not starts:
         return prompt, ""
     start = min(starts)
+    if _fix_segmentation_enabled() and log_span is not None and start == log_span[0]:
+        before = prompt[: log_span[0]].rstrip()
+        payload = prompt[log_span[0] : log_span[1]].strip()
+        after = prompt[log_span[1] :].strip()
+        instructions = "\n".join(part for part in (before, after) if part)
+        return instructions, payload
     instructions = prompt[:start].rstrip()
     payload = prompt[start:].strip()
     return instructions, payload
@@ -151,7 +187,12 @@ def starts_with_task_verb(text: str) -> bool:
     """True when the clause opens with an imperative from the task vocabulary."""
     candidate = _LEADING_ORDINAL.sub("", text.strip())
     token = _FIRST_TOKEN.match(candidate)
-    return bool(token and token.group(1).lower() in _TASK_VERB_SET)
+    if not token:
+        return False
+    verb = token.group(1).lower()
+    if verb in _TASK_VERB_SET:
+        return True
+    return _fix_segmentation_enabled() and verb == "count"
 
 
 def _split_comma_tasks(text: str) -> list[str]:
@@ -193,12 +234,14 @@ def _strip_leading_connector(piece: str) -> str:
     return current
 
 def _split_plain_and_fixed(text: str) -> list[str]:
-    """Split on 'and <task_verb>' unless preceded by a noun-modifier phrase."""
+    """Split on 'and <task_verb>' unless it is a compound noun modifier."""
     parts: list[str] = []
     start = 0
     for match in _PLAIN_AND_TASK.finditer(text):
         head = text[start : match.start()]
-        if _NOUN_MODIFIER_PREFIX.search(head):
+        tail = text[match.end() :].strip()
+        after_verb = tail.split(None, 1)[1] if len(tail.split(None, 1)) > 1 else ""
+        if _NOUN_MODIFIER_PREFIX.search(head) and after_verb and not _VERB_OBJECT_FOLLOWERS.match(after_verb):
             continue
         parts.append(head)
         start = match.end()
@@ -209,7 +252,7 @@ def _split_plain_and_fixed(text: str) -> list[str]:
 
 
 def _merge_fragments(clauses: list[str]) -> list[str]:
-    """Merge any clause < 4 words or lacking a task verb into its neighbour."""
+    """Merge only fragments that do not start with a task verb into a neighbour."""
     if len(clauses) <= 1:
         return clauses
     merged: list[str] = []
@@ -218,7 +261,7 @@ def _merge_fragments(clauses: list[str]) -> list[str]:
         if pending:
             clause = f"{pending} {clause}".strip()
             pending = ""
-        is_frag = len(clause.split()) < 4 or not starts_with_task_verb(clause)
+        is_frag = not starts_with_task_verb(clause)
         if is_frag:
             if merged:
                 merged[-1] = f"{merged[-1]} {clause}".strip()

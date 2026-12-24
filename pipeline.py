@@ -12,7 +12,13 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from classifier import ClassificationResult, Clause, classify, estimate_tokens
+from classifier import (
+    ClassificationResult,
+    Clause,
+    classify,
+    estimate_tokens,
+    split_payload,
+)
 from DAG.dag_models import DagNode
 from Setup.generation import CONTEXT_SIZE
 from DAG.decompose import (
@@ -228,8 +234,8 @@ def _synthesis_policy() -> str:
 
 
 _DEPENDENT_REF = re.compile(
-    r"\b(?:it|that|the\s+summary|rewrite\s+(?:the|that|it)|"
-    r"based\s+on\s+(?:the|that|it|them|above))\b",
+    r"\b(?:rewrite\s+(?:the\s+(?:summary|results?|output|story|code|list)|that|it|them)|"
+    r"based\s+on\s+(?:the\s+(?:summary|results?|output|above)|that|it|them|above))\b",
     re.IGNORECASE,
 )
 
@@ -1127,9 +1133,15 @@ def run_pipeline(
             f"Classification took {time.perf_counter() - classify_started:.2f}s."
         )
 
+    root_text = clean_prompt
+    if _switch("ROUGE_FIX_SEGMENTATION", default_on=False) and classification.payload:
+        instructions, _ = split_payload(clean_prompt)
+        if instructions.strip():
+            root_text = instructions.strip()
+
     root = DagNode(
         node_id="root",
-        text=clean_prompt,
+        text=root_text,
         intent_type=classification.aggregate_label,
         token_length=(
             sum(clause.token_count for clause in classification.clauses)

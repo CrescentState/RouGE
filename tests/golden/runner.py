@@ -100,12 +100,11 @@ PIPELINE_DEFAULTS = (
 
 
 @contextmanager
-def all_flags_off():
-    """Ensure all ROUGE_FIX_* flags are OFF and pipeline globals are at defaults."""
-    all_keys = FEATURE_FLAGS + PIPELINE_DEFAULTS
-    prev = {k: os.environ.get(k) for k in all_keys}
+def clean_pipeline_globals():
+    """Reset non-fix pipeline switches and ENERGY_MODEL to defaults."""
+    prev = {k: os.environ.get(k) for k in PIPELINE_DEFAULTS}
     prev_energy = pipe_mod.ENERGY_MODEL
-    for k in all_keys:
+    for k in PIPELINE_DEFAULTS:
         os.environ.pop(k, None)
     pipe_mod.set_energy_cost_model(pipe_mod.EnergyCostModel())
     try:
@@ -117,6 +116,23 @@ def all_flags_off():
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+@contextmanager
+def all_flags_off():
+    """Ensure all ROUGE_FIX_* flags are OFF and pipeline globals are at defaults."""
+    prev = {k: os.environ.get(k) for k in FEATURE_FLAGS}
+    for k in FEATURE_FLAGS:
+        os.environ.pop(k, None)
+    with clean_pipeline_globals():
+        try:
+            yield
+        finally:
+            for k, v in prev.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 @contextmanager
@@ -219,4 +235,5 @@ def run_all(*, enforce_flags_off: bool = True) -> dict:
 
 @contextmanager
 def _noop_ctx():
-    yield
+    with clean_pipeline_globals():
+        yield

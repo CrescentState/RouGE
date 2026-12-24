@@ -6,8 +6,11 @@ so the module runs and tests anywhere (e.g. CPU-only environments).
 """
 from __future__ import annotations
 import hashlib
+import logging
 import math
 import re
+
+logger = logging.getLogger(__name__)
 
 DIM = 256
 _MINILM_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -16,6 +19,9 @@ _MINILM_DIM = 384
 _MODEL = None
 _MODEL_ATTEMPTED = False
 _WARMUP_COMPLETE = False
+FALLBACK_ACTIVE = False
+FALLBACK_REASON: str | None = None
+_FALLBACK_WARNED = False
 
 
 def warm_up() -> None:
@@ -39,28 +45,46 @@ def warm_up() -> None:
         pass
 
 
+def _mark_fallback(exc: Exception) -> None:
+    global FALLBACK_ACTIVE, FALLBACK_REASON, _FALLBACK_WARNED
+    FALLBACK_ACTIVE = True
+    FALLBACK_REASON = str(exc)
+    if not _FALLBACK_WARNED:
+        _FALLBACK_WARNED = True
+        logger.warning(
+            "MiniLM failed to load (%s); falling back to hash-fallback embeddings.",
+            exc,
+        )
+
+
 def _get_model():
     """Lazily load MiniLM once; return None on CPU-only boxes."""
-    global _MODEL, _MODEL_ATTEMPTED
+    global _MODEL, _MODEL_ATTEMPTED, FALLBACK_ACTIVE, FALLBACK_REASON
     if not _MODEL_ATTEMPTED:
         _MODEL_ATTEMPTED = True
         try:
             from sentence_transformers import SentenceTransformer
-        except (ImportError, OSError):
+        except (ImportError, OSError) as exc:
             # OSError covers a blocked/unloadable torch DLL on locked-down
             # Windows boxes: fall back to the lexical embedder instead of
             # crashing every classify() call.
             _MODEL = None
+            _mark_fallback(exc)
             return _MODEL
         try:
             # Prefer the local cache without touching the network: instant
             # when cached, and no minutes-long retry storm when offline.
             _MODEL = SentenceTransformer(_MINILM_NAME, local_files_only=True)
+            FALLBACK_ACTIVE = False
+            FALLBACK_REASON = None
         except Exception:
             try:
                 _MODEL = SentenceTransformer(_MINILM_NAME)
-            except Exception:
+                FALLBACK_ACTIVE = False
+                FALLBACK_REASON = None
+            except Exception as exc:
                 _MODEL = None
+                _mark_fallback(exc)
     return _MODEL
 
 

@@ -5,6 +5,8 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 import benchmark
 import benchmark_protocol
 from DAG.decompose import GenerationResult
@@ -79,6 +81,7 @@ def test_truncated_answer_gets_pass_flag_false(tmp_path, monkeypatch) -> None:
         "normal",
         persist=True,
         sampler_factory=_DummySampler,
+        expected_clauses=["Summarize the log."],
     )
     assert out.success is True
     assert out.truncated is True
@@ -142,8 +145,40 @@ def test_check_log_ground_truth(tmp_path) -> None:
     assert res_bad["missing"] == ["E2040"]
 
 
+def test_score_mixed_answer_exact_counts_and_failures() -> None:
+    prompt = (
+        "Analyze this log:\n"
+        '2024-06-15T13:00:00Z INFO status=200 path=/api/orders user=1 msg="ok"\n'
+        '2024-06-15T13:01:01Z ERROR status=502 path=/checkout user=2 msg="gateway returned bad response"\n'
+        '2024-06-15T13:02:02Z ERROR status=502 path=/api/orders user=3 msg="gateway returned bad response"\n'
+        '2024-06-15T13:03:03Z ERROR status=500 path=/search user=4 msg="database pool exhausted"\n\n'
+        "Count the HTTP status codes, list the most frequent error message, and summarize the incident."
+    )
+    good_answer = (
+        "HTTP status code counts: 200: 1, 500: 1, 502: 2.\n"
+        "Most frequent error message: gateway returned bad response.\n\n"
+        "During the incident window the checkout and orders endpoints experienced repeated "
+        "gateway failures alongside a single database pool exhaustion error while normal "
+        "traffic succeeded once."
+    )
+    res_good = benchmark.score_mixed_answer(good_answer, prompt)
+    assert res_good["status_counts_ok"] is True
+    assert res_good["top_error_message_ok"] is True
+    assert res_good["summary_paragraph_ok"] is True
+    assert res_good["all_ok"] is True
+
+    wrong_answer = "200: 1, 500: 1, 502: 9. Most frequent: database pool exhausted. Short."
+    res_bad = benchmark.score_mixed_answer(wrong_answer, prompt)
+    assert res_bad["status_counts_ok"] is False
+    assert res_bad["top_error_message_ok"] is False
+    assert res_bad["summary_paragraph_ok"] is False
+    assert res_bad["all_ok"] is False
+
+
 def test_rescore_existing_middleware_experiments() -> None:
     me_path = ROOT / "evaluation" / "middleware_experiments.csv"
+    if not me_path.exists():
+        pytest.skip(f"{me_path} is not present in this checkout")
     with me_path.open(encoding="utf-8") as f:
         measured = [r for r in csv.DictReader(f) if r.get("warmup") != "True"]
     norm = [r for r in measured if r["condition"] == "normal"]

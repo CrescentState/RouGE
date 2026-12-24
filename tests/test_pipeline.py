@@ -127,6 +127,12 @@ def test_single_leaf_is_returned_without_synthesis(monkeypatch):
     assert calls[0][1]["purpose"] == "leaf"
 
 
+@pytest.fixture
+def fix_concat_off(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "0")
+
+
+@pytest.mark.usefixtures("fix_concat_off")
 def test_multiple_leaves_are_synthesized_in_order(monkeypatch):
     monkeypatch.setattr(
         pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
@@ -172,6 +178,7 @@ def test_multiple_leaves_are_synthesized_in_order(monkeypatch):
     assert calls[2][0].index("first task") < calls[2][0].index("second task")
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_dependency_output_is_given_to_downstream_task(monkeypatch):
     monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
     prompt = (
@@ -397,6 +404,7 @@ def test_decompose_preserves_topological_dependencies(monkeypatch):
     assert result.children[0].atomic is True
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_oversized_synthesis_uses_hierarchical_reduction(monkeypatch):
     monkeypatch.setattr(
         pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
@@ -673,6 +681,7 @@ def test_known_type_prompt_still_decomposes(monkeypatch):
     assert result.task_results[0].resolved_via == "leaf"
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_simple_leaf_uses_int4_and_complex_leaf_uses_int8(monkeypatch):
     monkeypatch.setattr(
         pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
@@ -809,6 +818,7 @@ def test_decompose_records_child_task_type(monkeypatch):
     assert result.children[0].resolved_via == "leaf"
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_independent_leaves_execute_concurrently(monkeypatch):
     """Two dependency-free leaves must overlap; a sequential loop would
     deadlock the barrier (timeout -> BrokenBarrierError -> test failure)."""
@@ -1038,6 +1048,7 @@ def test_single_clause_creative_root_uses_int8(monkeypatch):
     assert result.task_results[0].engine == "INT8"
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_synthesis_rescue_concatenates_dropped_lists(monkeypatch):
     monkeypatch.setattr(
         pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
@@ -1079,6 +1090,7 @@ def test_synthesis_rescue_concatenates_dropped_lists(monkeypatch):
     assert any("concatenated leaf" in warning for warning in result.warnings)
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_synthesis_kept_when_items_preserved(monkeypatch):
     monkeypatch.setattr(
         pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
@@ -1277,6 +1289,7 @@ def test_planner_failure_falls_back_monolithically(monkeypatch):
     assert len(plan_calls) == 2
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_synthesis_rescue_concatenates_dropped_task(monkeypatch):
     """Both leaves answered, but the synthesis only reflects the second one:
     the first task must be rescued by concatenation (no list items involved)."""
@@ -1379,6 +1392,7 @@ def test_word_present_uses_boundaries():
     assert pipeline._word_present("classes resume monday", "class") is True
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_synthesis_rescue_on_condensed_final(monkeypatch):
     """Synthesis keeps a trace of every task yet compresses two substantial
     leaves into one thin sentence: length rescue must concatenate."""
@@ -1477,6 +1491,7 @@ def test_skip_synthesis_joins_independent_leaves(monkeypatch):
     assert any("joined without synthesis" in warning for warning in result.warnings)
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_skip_synthesis_off_still_synthesizes(monkeypatch):
     monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
     monkeypatch.setattr(
@@ -1553,6 +1568,7 @@ def test_leaf_token_caps_off_uses_full_budget(monkeypatch):
     assert seen and all(budget == 384 for budget in seen)
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_dependency_context_follows_tree_order(monkeypatch):
     """Slow first leaf must not reorder dependency context for its dependent."""
     monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
@@ -1622,6 +1638,7 @@ def test_leaf_prompt_shares_prefix_across_leaves():
         assert prompt.index("Results from earlier steps") > prompt.index("Current task")
 
 
+@pytest.mark.usefixtures("fix_concat_off")
 def test_chunk_reduce_splits_oversized_task(monkeypatch):
     monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
     monkeypatch.setattr(
@@ -2315,3 +2332,375 @@ def test_fix_concat_on_skips_predictable_rescue(monkeypatch):
     res = pipeline.run_pipeline("list the errors and rewrite it briefly")
     assert not synth_called
     assert any("predictable rescue" in w for w in res.warnings)
+
+
+def test_fix_concat_dependent_ref_directions(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+
+    def _node(text: str) -> DecompNode:
+        return DecompNode(
+            node_id="b",
+            text=text,
+            intent_type="complex",
+            token_length=8,
+            depth=1,
+            atomic=True,
+            dependencies=["a"],
+        )
+
+    # Relative pronoun "that" must NOT trigger synthesis
+    assert pipeline._node_needs_synthesis(_node("create a regex that recognizes those codes")) is False
+
+    # Real transformations / anaphoric references MUST trigger synthesis
+    assert pipeline._node_needs_synthesis(_node("combine both lists into one JSON object")) is True
+    assert pipeline._node_needs_synthesis(_node("rewrite the summary as a poem")) is True
+    assert pipeline._node_needs_synthesis(_node("based on that, draft an action plan")) is True
+    assert pipeline._node_needs_synthesis(_node("merge the results")) is True
+
+
+def test_multiple_leaves_joined_in_order_when_fix_concat_on(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=3,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "first task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "second task", "simple", 2, 1, resolved_via="leaf"),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    calls = []
+    leaf_texts = [
+        "The forest holds tall oak trees.",
+        "Rivers run to the open ocean.",
+    ]
+
+    def fake_gen(prompt, **kwargs):
+        calls.append(kwargs["purpose"])
+        if kwargs["purpose"] == "synthesis":
+            raise AssertionError("synthesis must not run when ROUGE_FIX_CONCAT=1")
+        return GenerationResult(response=leaf_texts.pop(0))
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_gen)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_gen)
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="concat_order")
+
+    assert calls == ["leaf", "leaf"]
+    assert result.final_generation is None
+    assert result.final_answer == (
+        "### first task\nThe forest holds tall oak trees.\n\n"
+        "### second task\nRivers run to the open ocean."
+    )
+
+
+def test_simple_leaf_int4_and_complex_leaf_int8_when_fix_concat_on(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=4,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "simple task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "complex task", "complex", 2, 1, resolved_via="leaf"),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    engines = []
+
+    monkeypatch.setattr(
+        pipeline,
+        "generate_int4",
+        lambda *a, **kw: (engines.append("INT4"), GenerationResult(response="simple answer"))[1],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "generate_int8",
+        lambda *a, **kw: (engines.append("INT8"), GenerationResult(response="complex answer"))[1],
+    )
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="engines_concat")
+
+    assert engines == ["INT4", "INT8"]
+    assert [task.engine for task in result.task_results] == ["INT4", "INT8"]
+    assert result.final_generation is None
+    assert "### simple task\nsimple answer" in result.final_answer
+    assert "### complex task\ncomplex answer" in result.final_answer
+
+
+def test_independent_leaves_concurrent_when_fix_concat_on(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "0")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=4,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "first task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "second task", "simple", 2, 1, resolved_via="leaf"),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    barrier = threading.Barrier(2, timeout=10)
+
+    def fake_parallel(prompt, **kwargs):
+        barrier.wait()
+        return GenerationResult(response="parallel answer")
+
+    monkeypatch.setattr(pipeline, "generate_int4", fake_parallel)
+    monkeypatch.setattr(
+        pipeline,
+        "generate_int8",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("no synthesis call expected")),
+    )
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="parallel_concat")
+
+    assert [task.engine for task in result.task_results] == ["INT4", "INT4"]
+    assert result.final_answer == (
+        "### first task\nparallel answer\n\n### second task\nparallel answer"
+    )
+
+
+def test_dependency_output_and_tree_order_when_fix_concat_on(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=6,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "first task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "second task", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode(
+                "root_n3",
+                "third task",
+                "simple",
+                2,
+                1,
+                resolved_via="leaf",
+                dependencies=["root_n1", "root_n2"],
+            ),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    prompts = {}
+
+    def fake_generate(prompt, **kwargs):
+        if kwargs["purpose"] == "synthesis":
+            raise AssertionError("synthesis must not run for non-transformative chain")
+        if "first task" in prompt:
+            import time as time_module
+
+            time_module.sleep(0.1)
+        prompts[kwargs.get("request_id", "")] = prompt
+        return GenerationResult(response="leaf done")
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="deporder_concat")
+
+    third_prompt = prompts["deporder_concat:leaf:root_n3"]
+    assert third_prompt.index("first task") < third_prompt.index("second task")
+    assert "### first task\nleaf done" in result.final_answer
+    assert "### third task\nleaf done" in result.final_answer
+
+
+def test_oversized_and_list_leaves_skip_synthesis_when_fix_concat_on(monkeypatch):
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_SYNTHESIS_POLICY", "always")
+    monkeypatch.setattr(
+        pipeline, "classify", lambda *args, **kwargs: classification("mixed_intent")
+    )
+    tree = DecompNode(
+        node_id="root",
+        text="test prompt",
+        intent_type="mixed_intent",
+        token_length=4,
+        depth=0,
+        resolved_via="decomposed",
+        children=[
+            DecompNode("root_n1", "list cars", "simple", 2, 1, resolved_via="leaf"),
+            DecompNode("root_n2", "summarize engines", "simple", 2, 1, resolved_via="leaf"),
+        ],
+    )
+    monkeypatch.setattr(pipeline, "decompose", lambda *args, **kwargs: tree)
+    leaves = iter(["1. Toyota Corolla\n2. Honda Civic", "Engines vary by model."])
+
+    def fake_generate(prompt, **kwargs):
+        assert kwargs["purpose"] == "leaf"
+        return GenerationResult(response=next(leaves))
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_generate)
+    monkeypatch.setattr(pipeline, "generate_int4", fake_generate)
+
+    result = pipeline.run_pipeline("test prompt", pipeline_id="list_concat")
+
+    assert result.final_generation is None
+    assert "Toyota Corolla" in result.final_answer
+    assert "Honda Civic" in result.final_answer
+    assert "Engines vary by model." in result.final_answer
+
+
+def test_root_node_no_duplicate_payload_110L_and_150L_no_413(monkeypatch):
+    from gen_test_prompts import mixed_prompt
+
+    monkeypatch.setenv("ROUGE_FIX_SEGMENTATION", "1")
+    monkeypatch.setenv("ROUGE_FIX_VRAM_COST", "1")
+    monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
+    monkeypatch.setenv("ROUGE_LEAF_SLICE_LINES", "15")
+
+    p110 = mixed_prompt(110)
+    p150 = mixed_prompt(150)
+
+    def _run_with_real_classify_mocked_llm(prompt: str, *, allow_decompose: bool):
+        from classifier import aggregate as agg_mod
+
+        fake_bank = {
+            "extraction": [("count the status codes", [1.0, 0.0]), ("list the error messages", [1.0, 0.0])],
+            "summarization": [("summarize the incident", [0.0, 1.0])],
+        }
+        monkeypatch.setattr(agg_mod, "_load_bank", lambda: fake_bank)
+        monkeypatch.setattr(agg_mod, "get_backend", lambda: "minilm")
+        monkeypatch.setattr(
+            agg_mod,
+            "embed_many",
+            lambda texts: [
+                [0.0, 1.0] if "summarize" in t.lower() else [1.0, 0.0]
+                for t in texts
+            ],
+        )
+        monkeypatch.setattr(
+            decompose_module, "has_vram_headroom", lambda *a, **kw: allow_decompose
+        )
+
+        captured_root = {}
+        orig_decompose = pipeline.decompose
+
+        def tap_decompose(root, *a, **kw):
+            captured_root["text"] = root.text
+            captured_root["payload"] = root.payload
+            return orig_decompose(root, *a, **kw)
+
+        monkeypatch.setattr(pipeline, "decompose", tap_decompose)
+
+        calls = []
+
+        def fake_count(text, system_prompt="", reserved_output_tokens=256, safety_margin_tokens=128):
+            in_tok = max(1, (len(system_prompt) + len(text)) // 4)
+            avail = max(0, 8192 - in_tok - safety_margin_tokens)
+            return TokenCountResult(
+                input_tokens=in_tok,
+                context_size=8192,
+                safety_margin_tokens=safety_margin_tokens,
+                available_output_tokens=avail,
+                reserved_output_tokens=reserved_output_tokens,
+                fits=avail >= reserved_output_tokens,
+            )
+
+        def fake_gen(text, **kwargs):
+            sys_p = kwargs.get("system_prompt", "")
+            in_tok = max(1, (len(sys_p) + len(text)) // 4)
+            max_tok = int(kwargs.get("max_tokens", 256))
+            if in_tok + 128 + max_tok > 8192:
+                raise RuntimeError(f"413 Client Error: input={in_tok} exceeds 8192")
+            copies_in_prompt = text.count("user=1000 ")
+            calls.append(
+                {
+                    "prompt": text,
+                    "input_tokens": in_tok,
+                    "log_copies": copies_in_prompt,
+                    "has_payload": "2024-06-15T" in text,
+                }
+            )
+            return GenerationResult(
+                response="ok",
+                input_tokens=in_tok,
+                generated_tokens=8,
+                max_tokens_used=max_tok,
+                context_size=8192,
+            )
+
+        monkeypatch.setattr(pipeline, "count_int8_tokens", fake_count)
+        monkeypatch.setattr(pipeline, "generate_int8", fake_gen)
+        monkeypatch.setattr(pipeline, "generate_int4", fake_gen)
+
+        res = pipeline.run_pipeline(prompt, pipeline_id="nodup")
+        return res, captured_root, calls
+
+    # 1. mixed_prompt(110) single-leaf path: root.text has no log, 1 copy sent
+    res_110_1, root_110_1, calls_110_1 = _run_with_real_classify_mocked_llm(
+        p110, allow_decompose=False
+    )
+    assert "2024-06-15T" not in root_110_1["text"]
+    assert "2024-06-15T13:00:00Z" in root_110_1["payload"]
+    assert len(calls_110_1) == 1
+    assert calls_110_1[0]["log_copies"] == 1
+    expected_110_single = len(p110) // 4 + 90  # instruction + payload + leaf sys prompt
+    actual_110_single = sum(c["input_tokens"] for c in calls_110_1)
+    assert abs(actual_110_single - expected_110_single) / expected_110_single <= 0.05
+
+    # 2. mixed_prompt(110) 3-leaf path: 3 leaves, each receives 1 copy of the log (0 double copies)
+    res_110_3, root_110_3, calls_110_3 = _run_with_real_classify_mocked_llm(
+        p110, allow_decompose=True
+    )
+    assert "2024-06-15T" not in root_110_3["text"]
+    assert len(res_110_3.task_results) == 3
+    assert [c["log_copies"] for c in calls_110_3] == [1, 1, 1]
+    assert sum(1 for c in calls_110_3 if c["has_payload"]) == 3
+    expected_110_three = 3 * expected_110_single
+    actual_110_three = sum(c["input_tokens"] for c in calls_110_3)
+    assert abs(actual_110_three - expected_110_three) / expected_110_three <= 0.05
+
+    # 3. mixed_prompt(150) under 8192 context: single-leaf and 3-leaf never send 2+ copies or 413
+    _, _, calls_150_1 = _run_with_real_classify_mocked_llm(p150, allow_decompose=False)
+    assert len(calls_150_1) == 1
+    assert calls_150_1[0]["log_copies"] == 1
+    res_150_3, _, calls_150_3 = _run_with_real_classify_mocked_llm(p150, allow_decompose=True)
+    assert len(res_150_3.task_results) == 3
+    assert [c["log_copies"] for c in calls_150_3] == [1, 1, 1]
+
+
+def test_root_node_keeps_full_prompt_when_fix_segmentation_off(monkeypatch):
+    from gen_test_prompts import mixed_prompt
+
+    monkeypatch.setenv("ROUGE_FIX_SEGMENTATION", "0")
+    p40 = mixed_prompt(40)
+    monkeypatch.setattr(pipeline, "classify", lambda *a, **kw: classification("mixed_intent"))
+    captured = {}
+
+    def tap_decompose(root, *a, **kw):
+        captured["text"] = root.text
+        return DecompNode("root", root.text, "mixed_intent", 10, 0, resolved_via="int8_fallback", response="ok")
+
+    monkeypatch.setattr(pipeline, "decompose", tap_decompose)
+    pipeline.run_pipeline(p40, pipeline_id="off_root")
+    assert captured["text"] == p40

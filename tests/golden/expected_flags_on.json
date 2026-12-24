@@ -1,0 +1,131 @@
+{
+  "frozen": {
+    "gen_mixed_40L": {
+      "clauses": [
+        "Analyze this log:\nCount the HTTP status codes",
+        "list the most frequent error message",
+        "summarize the incident."
+      ],
+      "task_types": [
+        "extraction",
+        "extraction",
+        "summarization"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:leaf+INT8:leaf+INT4:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n2",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 3
+    },
+    "gen_mixed_110L": {
+      "clauses": [
+        "Analyze this log:\nCount the HTTP status codes",
+        "list the most frequent error message",
+        "summarize the incident."
+      ],
+      "task_types": [
+        "extraction",
+        "extraction",
+        "summarization"
+      ],
+      "aggregate_label": "mixed_intent",
+      "route": "INT8:leaf+INT8:leaf+INT4:leaf",
+      "dag_shape": [
+        [
+          "root_n0",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n1",
+          "INT8",
+          "leaf"
+        ],
+        [
+          "root_n2",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 3
+    }
+  },
+  "expected_to_change": {
+    "SEG-1": {
+      "clauses": [
+        "Summarize this server log."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "simple",
+      "route": "INT4:leaf",
+      "dag_shape": [
+        [
+          "root",
+          "INT4",
+          "leaf"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "SEG-2": {
+      "clauses": [
+        "Summarize the quarterly engineering report for executive leadership. Focus on the major reliability milestones achieved during Q3. Highlight any incidents that caused customer-facing downtime. Include the root causes identified during postmortems. Keep the tone neutral and factual throughout. Avoid mentioning internal team names or individual contributors. Limit the entire summary to three short paragraphs. Use plain language suitable for non-technical stakeholders. Emphasize concrete metrics such as latency and uptime percentages. Do not include speculative future roadmap items."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    },
+    "SEG-3": {
+      "clauses": [
+        "Explain the research and development budget for next year."
+      ],
+      "task_types": [
+        "summarization"
+      ],
+      "aggregate_label": "complex",
+      "route": "INT8:breakeven_direct",
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "breakeven_direct"
+        ]
+      ],
+      "planned_llm_calls": 1
+    }
+  },
+  "_meta": {
+    "reason": "flags-on allow-list after split_payload and _DEPENDENT_REF fixes",
+    "commit": "de860ec",
+    "updated_at": "2026-12-19T08:35:25.533336+00:00",
+    "flags_off": false,
+    "prompt_count": 5
+  }
+}

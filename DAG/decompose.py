@@ -26,6 +26,7 @@ from classifier import (
     escalate,
     estimate_tokens,
     segment,
+    split_payload,
     starts_with_task_verb,
 )
 from Setup.generation import CONTEXT_SIZE
@@ -632,9 +633,11 @@ def deterministic_clause_plan(
         return None
 
     plan: list[tuple[str, list[int]]] = []
+    fix_seg = (os.getenv("ROUGE_FIX_SEGMENTATION") or "").strip().lower() in {"1", "true", "yes", "on"}
+    search_text = split_payload(text)[0] if fix_seg else text
     cursor = 0
     for index, clause in enumerate(clauses):
-        start = text.find(clause, cursor)
+        start = search_text.find(clause, cursor)
         if start < 0:
             # Segmentation changed the text (normalisation, masking): its
             # clauses are not a reliable plan, so let the planner decide.
