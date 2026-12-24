@@ -27,6 +27,7 @@ from DAG.decompose import (
     DecompNode,
     FALLBACK_MAX_TOKENS,
     FALLBACK_SYSTEM_PROMPT,
+    get_fallback_system_prompt,
     MIXED_MAX_CHILDREN,
     PARSE_OVERHEAD_TOKENS,
     GenerationResult,
@@ -826,15 +827,16 @@ def _direct_answer(
     note: str,
     classify_note: str,
     max_tokens: int = FALLBACK_MAX_TOKENS,
-    system_prompt: str = FALLBACK_SYSTEM_PROMPT,
+    system_prompt: str | None = None,
 ) -> PipelineResult:
     """Answer without decomposition using a single engine call."""
     run_generate = generate_int4 if engine == "INT4" else generate_int8
+    effective_system_prompt = system_prompt or get_fallback_system_prompt()
     try:
         generation = run_generate(
             clean_prompt,
             request_id=f"{run_id}:{purpose}",
-            system_prompt=system_prompt,
+            system_prompt=effective_system_prompt,
             max_tokens=max_tokens,
             purpose=purpose,
         )
@@ -1194,7 +1196,7 @@ def run_pipeline(
     if not clean_prompt:
         raise PipelineExecutionError("classification", "the prompt is empty")
 
-    direct_system_prompt = system_prompt or FALLBACK_SYSTEM_PROMPT
+    direct_system_prompt = system_prompt or get_fallback_system_prompt()
     run_id = pipeline_id or uuid.uuid4().hex[:12]
 
     classify_started = time.perf_counter()

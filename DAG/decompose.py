@@ -218,6 +218,22 @@ FALLBACK_SYSTEM_PROMPT = (
     "letters, or plans in full, then include any requested analysis or extracted points. "
     "Begin directly and do not discuss routing, DAGs, fallback, or internal processing."
 )
+_FALLBACK_REMOVED_SENTENCE = (
+    " Begin directly and do not discuss routing, DAGs, fallback, or internal processing."
+)
+FALLBACK_SYSTEM_PROMPT_CLEAN = FALLBACK_SYSTEM_PROMPT.replace(
+    _FALLBACK_REMOVED_SENTENCE, ""
+)
+
+
+def get_fallback_system_prompt() -> str:
+    """Return FALLBACK_SYSTEM_PROMPT, omitting the meta-prohibition sentence
+    when ROUGE_FIX_DIRECT_PROMPT is enabled (default OFF).
+    """
+    raw = os.getenv("ROUGE_FIX_DIRECT_PROMPT")
+    if raw is not None and raw.strip().lower() in {"1", "true", "yes", "on"}:
+        return FALLBACK_SYSTEM_PROMPT_CLEAN
+    return FALLBACK_SYSTEM_PROMPT
 FALLBACK_MAX_TOKENS = 1024
 # Mixed-intent nodes are capped at this many essential sub-tasks. Mixed
 # prompts that combine two deliverables (e.g. summarize + code) rarely need
@@ -795,7 +811,7 @@ def _int8_fallback(
         result.generation = generate_int8(
             original_full_prompt,
             request_id=f"{pipeline_id}:fallback:{result.node_id}",
-            system_prompt=FALLBACK_SYSTEM_PROMPT,
+            system_prompt=get_fallback_system_prompt(),
             max_tokens=FALLBACK_MAX_TOKENS,
             purpose="fallback",
         )
