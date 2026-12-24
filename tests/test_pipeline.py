@@ -2163,6 +2163,7 @@ def test_leaf_payload_slice_chunks_oversized_leaf_without_413(monkeypatch):
     monkeypatch.setenv("ROUGE_LEAF_SLICE_LINES", "15")
     monkeypatch.setenv("ROUGE_BREAKEVEN", "0")
     monkeypatch.setenv("ROUGE_SKIP_SYNTHESIS", "1")
+    monkeypatch.delenv("ROUGE_FIX_LEAF_FACTS", raising=False)
     payload = "\n".join(f"2026-12-09T10:00:{i%60:02d}Z ERROR gateway E1001 fail" for i in range(60))
 
     monkeypatch.setattr(
@@ -2577,6 +2578,7 @@ def test_root_node_no_duplicate_payload_110L_and_150L_no_413(monkeypatch):
     monkeypatch.setenv("ROUGE_FIX_VRAM_COST", "1")
     monkeypatch.setenv("ROUGE_FIX_CONCAT", "1")
     monkeypatch.setenv("ROUGE_LEAF_SLICE_LINES", "15")
+    monkeypatch.delenv("ROUGE_FIX_LEAF_FACTS", raising=False)
 
     p110 = mixed_prompt(110)
     p150 = mixed_prompt(150)

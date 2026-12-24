@@ -315,12 +315,24 @@ def _count_facts(payload: str) -> str:
     """
     if not payload.strip():
         return ""
+    fix_leaf_facts = _switch("ROUGE_FIX_LEAF_FACTS", default_on=False)
+    lines = payload.splitlines()
     severities = Counter(match.upper() for match in _SEVERITY.findall(payload))
     statuses = Counter(_HTTP_STATUS.findall(payload))
     failures = len(_FAILURE_MENTION.findall(payload))
-    if not severities and not statuses and not failures:
+    msg_overall: Counter[str] = Counter()
+    msg_errors: Counter[str] = Counter()
+    if fix_leaf_facts:
+        msg_re = re.compile(r'\bmsg="([^"]+)"')
+        err_line_re = re.compile(r"\bERROR\b", re.IGNORECASE)
+        for line in lines:
+            for msg_match in msg_re.findall(line):
+                msg_overall[msg_match] += 1
+                if err_line_re.search(line):
+                    msg_errors[msg_match] += 1
+    if not severities and not statuses and not failures and not msg_overall:
         return ""
-    facts = [f"payload_lines={len(payload.splitlines())}"]
+    facts = [f"payload_lines={len(lines)}"]
     if severities:
         facts.append(
             "severity_counts="
@@ -333,6 +345,18 @@ def _count_facts(payload: str) -> str:
         )
     if failures:
         facts.append(f"failure_or_error_mentions={failures}")
+    if fix_leaf_facts and msg_overall:
+        top_overall = sorted(msg_overall.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        facts.append(
+            "top_messages_overall="
+            + json.dumps(dict(top_overall), ensure_ascii=False)
+        )
+    if fix_leaf_facts and msg_errors:
+        top_errors = sorted(msg_errors.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        facts.append(
+            "top_error_messages="
+            + json.dumps(dict(top_errors), ensure_ascii=False)
+        )
     return "\n".join(facts)
 
 
@@ -462,20 +486,73 @@ def _leaf_prompt(
     carries its own grounded instruction, and resending the whole request on
     every leaf multiplies input tokens by the leaf count.
     """
-    parts = [f"Current task:\n{node.text}"]
+    fix_leaf_facts = _switch("ROUGE_FIX_LEAF_FACTS", default_on=False)
+    task_text = node.text
+    if fix_leaf_facts and node.task_type == "summarization":
+        task_text = f"{task_text}\nSummarize in at most four sentences."
+    parts = [f"Current task:\n{task_text}"]
     payload_text = node.payload
-    if payload_text and _should_slice_leaf(node):
-        payload_text = _slice_payload(payload_text, _leaf_slice_lines())
-    if payload_text:
-        parts.append(f"Payload/context:\n{payload_text}")
-    if _needs_counting(node.text) and _switch("ROUGE_COUNT_FACTS"):
-        facts = _count_facts(payload_text)
-        if facts:
+    if fix_leaf_facts and payload_text:
+        is_counting = _needs_counting(node.text)
+        msg_freq_re = re.compile(
+            r"\b(?:most\s+frequent|most\s+common|"
+            r"top\s+(?:\d+\s+)?(?:error|err|log|warning|warn|info)?\s*messages?|"
+            r"frequent(?:ly)?\s+(?:occurring\s+)?(?:error|messages?)|"
+            r"common\s+error\s+messages?)\b",
+            re.IGNORECASE,
+        )
+        is_msg_freq = bool(msg_freq_re.search(node.text))
+        is_summary_text = bool(
+            re.search(r"\b(?:summarize|summary|overview|describe)\b", node.text, re.IGNORECASE)
+        )
+        facts = _count_facts(payload_text) if _switch("ROUGE_COUNT_FACTS") else ""
+        if (is_counting or is_msg_freq) and not is_summary_text and facts:
             parts.append(
                 "Deterministic counts computed from the payload "
                 "(use these exact numbers, do not recount):\n"
                 + facts
             )
+        elif node.task_type in {"summarization", "extraction"} and facts:
+            lines = payload_text.splitlines()
+            if len(lines) > 20:
+                omitted = len(lines) - 20
+                sampled = (
+                    "\n".join(lines[:15])
+                    + f"\n... ({omitted} lines omitted) ...\n"
+                    + "\n".join(lines[-5:])
+                )
+            else:
+                sampled = payload_text
+            parts.append(
+                "Deterministic counts computed from the payload "
+                "(use these exact numbers, do not recount):\n"
+                + facts
+            )
+            parts.append(f"Payload/context:\n{sampled}")
+        else:
+            if payload_text and _should_slice_leaf(node):
+                payload_text = _slice_payload(payload_text, _leaf_slice_lines())
+            if payload_text:
+                parts.append(f"Payload/context:\n{payload_text}")
+            if is_counting and facts:
+                parts.append(
+                    "Deterministic counts computed from the payload "
+                    "(use these exact numbers, do not recount):\n"
+                    + facts
+                )
+    else:
+        if payload_text and _should_slice_leaf(node):
+            payload_text = _slice_payload(payload_text, _leaf_slice_lines())
+        if payload_text:
+            parts.append(f"Payload/context:\n{payload_text}")
+        if _needs_counting(node.text) and _switch("ROUGE_COUNT_FACTS"):
+            facts = _count_facts(payload_text)
+            if facts:
+                parts.append(
+                    "Deterministic counts computed from the payload "
+                    "(use these exact numbers, do not recount):\n"
+                    + facts
+                )
     if dependency_results:
         parts.append(
             "Results from earlier steps:\n"
