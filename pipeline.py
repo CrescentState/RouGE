@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 import os
@@ -788,6 +789,42 @@ class PipelineResult:
     synthesis_rounds: int = 0
     final_generation: GenerationResult | None = None
     gate_reason: str | None = None
+    plan_variant: str | None = None
+    plan_confidence: float | None = None
+    plan_reason: str | None = None
+    join_mode: str | None = None
+    n_python_leaves: int = 0
+
+
+def _rule_plan_hook(
+    run_id: str, clean_prompt: str, classification: ClassificationResult, classify_note: str
+) -> PipelineResult | None:
+    if not _switch("ROUGE_PLAN_RULES", default_on=False):
+        return None
+    variant = os.environ.get("ROUGE_PLAN_VARIANT", "a").strip().lower()
+    mod = importlib.import_module("DAG.rule_plan_" + os.environ.get("ROUGE_PLAN_VARIANT", "a"))
+    plan = mod.rules_plan(clean_prompt, classification)
+    if not plan or plan.get("decision") != "split":
+        return None
+    tasks, py_leaves, leaf_stop = [], 0, _switch("ROUGE_FIX_LEAF_STOP", default_on=False)
+    for i, c in enumerate(plan["clauses"]):
+        route, txt, ans = c["route"], c["text"], mod.solve_arithmetic(c["text"]) if c["route"] == "PYTHON" else None
+        if route == "PYTHON" and ans is not None:
+            py_leaves += 1
+            tasks.append(TaskResult(f"rp_{i}", txt, ans, "python", engine="PYTHON"))
+        else:
+            eng = "INT4" if route == "INT4" else "INT8"
+            mt = (LEAF_STOP_TOKEN_CAPS.get(c["type"], LEAF_STOP_DEFAULT_MAX_TOKENS) if leaf_stop else c.get("max_tokens", LEAF_MAX_TOKENS))
+            gen = (generate_int4 if eng == "INT4" else generate_int8)(txt, request_id=f"{run_id}:rp_{i}", system_prompt=LEAF_SYSTEM_PROMPT, max_tokens=mt, purpose="leaf")
+            tasks.append(_task_from_generation(node_id=f"rp_{i}", instruction=txt, resolved_via="leaf", generation=gen, engine=eng))
+    use_tpl = _switch("ROUGE_JOIN_TEMPLATE", default_on=False)
+    if use_tpl:
+        final_answer, final_gen, join_mode = mod.render_join(plan, [t.response for t in tasks]), None, "template"
+    else:
+        final_gen, _ = _synthesize(clean_prompt, tasks, run_id)
+        final_answer, join_mode = final_gen.response, "model"
+    tree = DecompNode("root", clean_prompt, classification.aggregate_label, sum(c.token_count for c in classification.clauses), 0, resolved_via="rule_plan")
+    return PipelineResult(run_id, classification, tree, tasks, final_answer, [classify_note], 0, final_gen, f"rule_plan:{plan['reason']}", variant, plan["confidence"], plan["reason"], join_mode, py_leaves)
 
 
 def _executable_nodes(node: DecompNode) -> list[DecompNode]:
@@ -1598,6 +1635,9 @@ def run_pipeline(
         classification.payload_token_count,
         root_task_type,
     )
+
+    if (hook_res := _rule_plan_hook(run_id, clean_prompt, classification, classify_note)) is not None:
+        return hook_res
 
     if _is_trivial_prompt(classification):
         # Greetings and other tiny out-of-bank prompts: answer directly with

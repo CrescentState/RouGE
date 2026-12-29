@@ -1,0 +1,414 @@
+{
+  "version": 1,
+  "notes": "Labelled set for comparing rule-based planner variants. decision=split means >=2 independent clauses in different domains (or 2+ independent code tasks); single otherwise. route: PYTHON (exact arithmetic), INT4 (easy), INT8 (hard/code/creative). deps = [later_clause_index, earlier_clause_index]. {{LOG_40}} is replaced by a generated 40-line log.",
+  "prompts": [
+    {
+      "id": "mp01",
+      "prompt": "Write a Python function that returns the nth Fibonacci number, then calculate 17% of 2340, then write a two-sentence description of photosynthesis.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Write a Python function that returns the nth Fibonacci number",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "calculate 17% of 2340",
+            "type": "maths",
+            "difficulty": "easy",
+            "route": "PYTHON"
+          },
+          {
+            "text": "write a two-sentence description of photosynthesis",
+            "type": "explain",
+            "difficulty": "easy",
+            "route": "INT4"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp02",
+      "prompt": "Write a Python function that reverses a string and another that checks whether a number is prime.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Write a Python function that reverses a string",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "another that checks whether a number is prime",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp03",
+      "prompt": "Summarise the water cycle in two sentences and also calculate 15% of 880.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Summarise the water cycle in two sentences",
+            "type": "explain",
+            "difficulty": "easy",
+            "route": "INT4"
+          },
+          {
+            "text": "calculate 15% of 880",
+            "type": "maths",
+            "difficulty": "easy",
+            "route": "PYTHON"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp04",
+      "prompt": "List five fruits, then write a haiku about autumn, and convert 72 Fahrenheit to Celsius.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "List five fruits",
+            "type": "list",
+            "difficulty": "easy",
+            "route": "INT4"
+          },
+          {
+            "text": "write a haiku about autumn",
+            "type": "creative",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "convert 72 Fahrenheit to Celsius",
+            "type": "maths",
+            "difficulty": "easy",
+            "route": "PYTHON"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp05",
+      "prompt": "Write a SQL query that counts orders per customer and also explain what an index is in two sentences.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Write a SQL query that counts orders per customer",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "explain what an index is in two sentences",
+            "type": "explain",
+            "difficulty": "easy",
+            "route": "INT4"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp06",
+      "prompt": "Give me three tips for a job interview and write a short thank-you email after an interview.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Give me three tips for a job interview",
+            "type": "list",
+            "difficulty": "easy",
+            "route": "INT4"
+          },
+          {
+            "text": "write a short thank-you email after an interview",
+            "type": "creative",
+            "difficulty": "easy",
+            "route": "INT4"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp07",
+      "prompt": "Write a bash command that lists the 10 largest files in a folder, and calculate how many seconds are in 3 days.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Write a bash command that lists the 10 largest files in a folder",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "calculate how many seconds are in 3 days",
+            "type": "maths",
+            "difficulty": "easy",
+            "route": "PYTHON"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp08",
+      "prompt": "Translate 'good morning' into French and Spanish, and list three common greetings in German.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "same_domain_language"
+      }
+    },
+    {
+      "id": "mp09",
+      "prompt": "Can you help me with an assignment by creating a story about a family of 4 members and then list the characters in it. Also, a one line moral of the story generated.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp10",
+      "prompt": "Write a haiku about winter and then translate it into Spanish.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp11",
+      "prompt": "Write a poem about rain and then explain its theme in two sentences.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp12",
+      "prompt": "Explain what a mutex is and then give a 6-line Python example.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "second_clause_illustrates_first"
+      }
+    },
+    {
+      "id": "mp13",
+      "prompt": "Create a weekly study plan for 3 subjects and then list 3 tips.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "same_domain_planning"
+      }
+    },
+    {
+      "id": "mp14",
+      "prompt": "Summarise the water cycle and then write a one-line quiz question.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp15",
+      "prompt": "Write a short email to my manager asking for two days of leave, then give a subject line.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp16",
+      "prompt": "What is the capital of France?",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "single_clause"
+      }
+    },
+    {
+      "id": "mp17",
+      "prompt": "Write a Python function to merge two sorted lists.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "single_clause"
+      }
+    },
+    {
+      "id": "mp18",
+      "prompt": "Summarise this log, count each status code and name the most frequent error message.\n{{LOG_40}}",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "shared_payload"
+      }
+    },
+    {
+      "id": "mp19",
+      "prompt": "Make it funnier.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "fragment_no_context"
+      }
+    },
+    {
+      "id": "mp20",
+      "prompt": "Compare Python and Java, and decide which is better for beginners.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "overlapping_subtasks"
+      }
+    },
+    {
+      "id": "mp21",
+      "prompt": "List the pros and cons of remote work and decide whether my company should adopt it.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp22",
+      "prompt": "Write a function to compute factorial. Also, make the function recursive.",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "dependent_clause"
+      }
+    },
+    {
+      "id": "mp23",
+      "prompt": "i need help with a thing for school about plants and maybe some code too and numbers",
+      "expected": {
+        "decision": "single",
+        "clauses": [],
+        "deps": [],
+        "reason": "low_confidence_run_on"
+      }
+    },
+    {
+      "id": "mp24",
+      "prompt": "Calculate the area of a circle with radius 7, write a limerick about cats, and list the primary colours.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Calculate the area of a circle with radius 7",
+            "type": "maths",
+            "difficulty": "easy",
+            "route": "PYTHON"
+          },
+          {
+            "text": "write a limerick about cats",
+            "type": "creative",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "list the primary colours",
+            "type": "list",
+            "difficulty": "easy",
+            "route": "INT4"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp25",
+      "prompt": "Write a JavaScript function that debounces another function and also summarise the plot of Cinderella in two sentences.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Write a JavaScript function that debounces another function",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          },
+          {
+            "text": "summarise the plot of Cinderella in two sentences",
+            "type": "explain",
+            "difficulty": "easy",
+            "route": "INT4"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    },
+    {
+      "id": "mp26",
+      "prompt": "Explain what DNS is in one sentence, and write a regex that matches an email address.",
+      "expected": {
+        "decision": "split",
+        "clauses": [
+          {
+            "text": "Explain what DNS is in one sentence",
+            "type": "explain",
+            "difficulty": "easy",
+            "route": "INT4"
+          },
+          {
+            "text": "write a regex that matches an email address",
+            "type": "code",
+            "difficulty": "hard",
+            "route": "INT8"
+          }
+        ],
+        "deps": [],
+        "reason": "independent_clauses_different_domains"
+      }
+    }
+  ]
+}
