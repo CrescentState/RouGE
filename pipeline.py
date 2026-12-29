@@ -128,6 +128,25 @@ LEAF_TOKEN_CAPS = {
     "creative_writing": 640,
     "code_generation": 640,
 }
+DIRECT_SYSTEM_PROMPT = (
+    "Answer every explicit part of the user's request in one coherent, self-contained "
+    "response. Produce requested artifacts such as stories, code, letters, or plans in "
+    "full rather than describing them. Use clear sections when the request has multiple "
+    "deliverables."
+)
+
+# Easy-to-tune leaf caps and loop guard used when ROUGE_FIX_LEAF_STOP=1 (default OFF).
+LEAF_STOP_TOKEN_CAPS = {
+    "creative_writing": 400,
+    "code_generation": 512,
+    "code": 512,
+    "summarization": 200,
+}
+LEAF_STOP_DEFAULT_MAX_TOKENS = 256
+LEAF_STOP_FALLBACK_MAX_TOKENS = 512
+LEAF_STOP_NGRAM_SIZE = 8
+LEAF_STOP_NGRAM_MIN_REPEATS = 3
+
 # Safety cap on chunk-and-reduce fan-out for a single oversized task.
 MAX_REDUCTION_CHUNKS = 16
 
@@ -145,6 +164,15 @@ def _switch(name: str, default_on: bool = True) -> bool:
 
 
 def _leaf_max_tokens(node: DecompNode) -> int:
+    if _switch("ROUGE_FIX_LEAF_STOP", default_on=False):
+        cap = LEAF_STOP_TOKEN_CAPS.get(node.task_type or "", LEAF_STOP_DEFAULT_MAX_TOKENS)
+        logger.info(
+            "leaf_stop_cap node=%s task_type=%s max_tokens=%d",
+            node.node_id,
+            node.task_type or "default",
+            cap,
+        )
+        return cap
     if not _switch("ROUGE_LEAF_TOKEN_CAPS"):
         return LEAF_MAX_TOKENS
     return LEAF_TOKEN_CAPS.get(node.task_type or "", LEAF_MAX_TOKENS)
@@ -239,6 +267,106 @@ _DEPENDENT_REF = re.compile(
     r"based\s+on\s+(?:the\s+(?:summary|results?|output|above)|that|it|them|above))\b",
     re.IGNORECASE,
 )
+
+# Narrow dependency patterns for ROUGE_FIX_SHAPE_ROUTER (default OFF).
+_SHAPE_DEP_REF = re.compile(
+    r"\b(?:in\s+it|of\s+it|from\s+it|about\s+it|translate\s+it|"
+    r"the\s+(?:story|poem|code|email|summary|list|essay|text|result|output)\s+generated|"
+    r"its\s+(?:theme|moral|characters?|summary|meaning|tone|style)|"
+    r"moral\s+of\s+the\s+story|characters?\s+in\s+(?:it|the\s+story))\b",
+    re.IGNORECASE,
+)
+_DOMAIN_CODE_RE = re.compile(
+    r"\b(?:python|code|function|script|regex|sql|algorithm|program|class|def\s+)\b",
+    re.IGNORECASE,
+)
+_DOMAIN_MATHS_RE = re.compile(
+    r"\b(?:math\w*|maths?|calculat\w*|equat\w*|algebra|integral|derivative|"
+    r"solve\s+for|sum\s+of|prime\s+numbers?|fibonacci|probabilit\w*|statistics?|matrix|matrices)\b",
+    re.IGNORECASE,
+)
+_DOMAIN_SUMMARY_RE = re.compile(
+    r"\b(?:summar[iy][sz]\w*|tl;?dr|recap|overview)\b",
+    re.IGNORECASE,
+)
+_DOMAIN_PROSE_RE = re.compile(
+    r"\b(?:story|poem|essay|email|letter|dialogue|haiku|paragraph|moral|narrative)\b",
+    re.IGNORECASE,
+)
+
+
+def _clause_domain(clause: Clause) -> str:
+    text = clause.text or ""
+    tt = clause.task_type or ""
+    if tt == "code_generation" or _DOMAIN_CODE_RE.search(text):
+        return "code"
+    if _DOMAIN_MATHS_RE.search(text):
+        return "maths"
+    if tt == "summarization" or _DOMAIN_SUMMARY_RE.search(text):
+        return "summarization"
+    if tt == "creative_writing" or _DOMAIN_PROSE_RE.search(text):
+        return "prose"
+    if tt == "extraction":
+        return "extraction"
+    return "unknown"
+
+
+def _shape_router_decision(
+    classification: ClassificationResult,
+) -> tuple[bool, str]:
+    """Plain-rule pre-decomposition check for ROUGE_FIX_SHAPE_ROUTER (default OFF).
+
+    Decompose ONLY if:
+      (c) no shared payload/log that every clause reads,
+      (a) 2-4 clauses and no clause depends on another's output, and
+      (b) >= 2 distinct domains (e.g. code vs prose vs maths vs summarisation)
+          OR >= 2 independent code tasks.
+    """
+    if classification.payload or any(c.payload for c in classification.clauses):
+        return False, "shared_payload"
+    clauses = classification.clauses
+    if len(clauses) < 2:
+        return False, "single_clause"
+    if len(clauses) > 4:
+        return False, "too_many_clauses"
+    for idx, clause in enumerate(clauses):
+        if idx > 0 and (
+            _DEPENDENT_REF.search(clause.text) or _SHAPE_DEP_REF.search(clause.text)
+        ):
+            return False, "dependent_clause"
+    domains = [_clause_domain(c) for c in clauses]
+    code_count = sum(1 for d in domains if d == "code")
+    distinct_domains = {d for d in domains if d != "unknown"}
+    if len(distinct_domains) >= 2 or code_count >= 2:
+        return True, "decompose"
+    return False, "same_or_unknown_domain"
+
+
+def _has_repetition_loop(
+    text: str,
+    ngram_size: int = LEAF_STOP_NGRAM_SIZE,
+    min_repeats: int = LEAF_STOP_NGRAM_MIN_REPEATS,
+) -> bool:
+    """True if any n-gram of words appears at least min_repeats times."""
+    words = re.findall(r"\S+", (text or "").lower())
+    if len(words) < ngram_size:
+        return False
+    counts = Counter(
+        tuple(words[i : i + ngram_size])
+        for i in range(len(words) - ngram_size + 1)
+    )
+    return any(c >= min_repeats for c in counts.values())
+
+
+def _leaf_hit_cap(generation: GenerationResult) -> bool:
+    """True if the leaf stopped due to hitting its token cap."""
+    finish_reason = str((generation.timings or {}).get("finish_reason", "")).lower()
+    if finish_reason == "length":
+        return True
+    return (
+        generation.max_tokens_used > 0
+        and generation.generated_tokens >= generation.max_tokens_used
+    )
 
 
 def _node_needs_synthesis(node: DecompNode) -> bool:
@@ -446,6 +574,7 @@ class PipelineResult:
     warnings: list[str] = field(default_factory=list)
     synthesis_rounds: int = 0
     final_generation: GenerationResult | None = None
+    gate_reason: str | None = None
 
 
 def _executable_nodes(node: DecompNode) -> list[DecompNode]:
@@ -828,6 +957,7 @@ def _direct_answer(
     classify_note: str,
     max_tokens: int = FALLBACK_MAX_TOKENS,
     system_prompt: str | None = None,
+    gate_reason: str | None = None,
 ) -> PipelineResult:
     """Answer without decomposition using a single engine call."""
     run_generate = generate_int4 if engine == "INT4" else generate_int8
@@ -863,6 +993,7 @@ def _direct_answer(
         task_results=[task],
         final_answer=generation.response,
         warnings=[note, classify_note],
+        gate_reason=gate_reason,
     )
 
 
@@ -1196,7 +1327,11 @@ def run_pipeline(
     if not clean_prompt:
         raise PipelineExecutionError("classification", "the prompt is empty")
 
-    direct_system_prompt = system_prompt or get_fallback_system_prompt()
+    shape_router_on = _switch("ROUGE_FIX_SHAPE_ROUTER", default_on=False)
+    direct_system_prompt = (
+        system_prompt
+        or (DIRECT_SYSTEM_PROMPT if shape_router_on else get_fallback_system_prompt())
+    )
     run_id = pipeline_id or uuid.uuid4().hex[:12]
 
     classify_started = time.perf_counter()
@@ -1276,6 +1411,34 @@ def run_pipeline(
             classify_note=classify_note,
             system_prompt=direct_system_prompt,
         )
+
+    if shape_router_on and needs_further_decomposition(root):
+        should_decompose, shape_rule = _shape_router_decision(classification)
+        logger.info(
+            "shape_router id=%s decompose=%s rule=%s",
+            run_id,
+            should_decompose,
+            shape_rule,
+        )
+        if not should_decompose:
+            gate_reason = f"shape_router:{shape_rule}"
+            return _direct_answer(
+                run_id=run_id,
+                clean_prompt=clean_prompt,
+                classification=classification,
+                token_length=root.token_length,
+                engine="INT8",
+                purpose="shape_router",
+                resolved_via="shape_router",
+                note=(
+                    f"Prompt served directly by INT8 without decomposition "
+                    f"({gate_reason})."
+                ),
+                classify_note=classify_note,
+                max_tokens=BREAKEVEN_MAX_TOKENS,
+                system_prompt=direct_system_prompt,
+                gate_reason=gate_reason,
+            )
 
     if _below_parse_breakeven(root):
         # The prompt is smaller than the planner's fixed overhead: one INT8
@@ -1546,6 +1709,7 @@ def run_pipeline(
         )
         return generation, engine
 
+    leaf_stop_on = _switch("ROUGE_FIX_LEAF_STOP", default_on=False)
     while pending:
         ready = [
             node for node in pending if _deps_satisfied(node, set(completed))
@@ -1566,6 +1730,7 @@ def run_pipeline(
             node.node_id: _results_for_dependencies(node, ordered_done)
             for node in ready
         }
+        leaf_stop_trigger: tuple[DecompNode, str] | None = None
         with ThreadPoolExecutor(
             max_workers=min(_leaf_workers(), len(ready))
         ) as executor:
@@ -1587,6 +1752,57 @@ def run_pipeline(
                     generation=generation,
                     engine=engine,
                 )
+                if leaf_stop_on and leaf_stop_trigger is None:
+                    hit_cap = _leaf_hit_cap(generation)
+                    looping = _has_repetition_loop(generation.response)
+                    if hit_cap or looping:
+                        why = "hit_cap" if hit_cap else "repetition_loop"
+                        leaf_stop_trigger = (node, why)
+        if leaf_stop_trigger is not None:
+            bad_node, why = leaf_stop_trigger
+            logger.warning(
+                "leaf_stop_fallback id=%s node=%s reason=%s",
+                run_id,
+                bad_node.node_id,
+                why,
+            )
+            try:
+                fb_gen = generate_int8(
+                    clean_prompt,
+                    request_id=f"{run_id}:leaf_stop_fallback",
+                    system_prompt=DIRECT_SYSTEM_PROMPT,
+                    max_tokens=LEAF_STOP_FALLBACK_MAX_TOKENS,
+                    purpose="leaf_stop_fallback",
+                )
+            except Exception as exc:
+                raise PipelineExecutionError("leaf_stop_fallback", str(exc)) from exc
+            wasted_tasks = [
+                completed[n.node_id]
+                for n in executable_nodes
+                if n.node_id in completed
+            ]
+            fb_task = _task_from_generation(
+                node_id="root",
+                instruction=clean_prompt,
+                resolved_via="leaf_stop_fallback",
+                generation=fb_gen,
+                engine="INT8",
+            )
+            warnings.append(
+                f"leaf_stop_fallback triggered on {bad_node.node_id} ({why}); "
+                f"answered original prompt directly by INT8 "
+                f"(wasted leaves: {', '.join(t.node_id for t in wasted_tasks)})."
+            )
+            return PipelineResult(
+                pipeline_id=run_id,
+                classification=classification,
+                tree=tree,
+                task_results=[*wasted_tasks, fb_task],
+                final_answer=fb_gen.response,
+                warnings=[*warnings, classify_note],
+                final_generation=fb_gen,
+                gate_reason="leaf_stop_fallback",
+            )
         pending = [node for node in pending if node.node_id not in completed]
 
     if completed and not leaf_limit_fallback:

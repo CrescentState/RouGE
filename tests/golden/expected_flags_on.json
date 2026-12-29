@@ -1,80 +1,10 @@
 {
-  "frozen": {
-    "gen_mixed_40L": {
-      "clauses": [
-        "Analyze this log:\nCount the HTTP status codes",
-        "list the most frequent error message",
-        "summarize the incident."
-      ],
-      "task_types": [
-        "extraction",
-        "extraction",
-        "summarization"
-      ],
-      "aggregate_label": "mixed_intent",
-      "route": "INT8:leaf+INT8:leaf+INT4:leaf",
-      "dag_shape": [
-        [
-          "root_n0",
-          "INT8",
-          "leaf"
-        ],
-        [
-          "root_n1",
-          "INT8",
-          "leaf"
-        ],
-        [
-          "root_n2",
-          "INT4",
-          "leaf"
-        ]
-      ],
-      "planned_llm_calls": 3
-    },
-    "gen_mixed_110L": {
-      "clauses": [
-        "Analyze this log:\nCount the HTTP status codes",
-        "list the most frequent error message",
-        "summarize the incident."
-      ],
-      "task_types": [
-        "extraction",
-        "extraction",
-        "summarization"
-      ],
-      "aggregate_label": "mixed_intent",
-      "route": "INT8:leaf+INT8:leaf+INT4:leaf",
-      "dag_shape": [
-        [
-          "root_n0",
-          "INT8",
-          "leaf"
-        ],
-        [
-          "root_n1",
-          "INT8",
-          "leaf"
-        ],
-        [
-          "root_n2",
-          "INT4",
-          "leaf"
-        ]
-      ],
-      "planned_llm_calls": 3
-    }
-  },
   "expected_to_change": {
     "SEG-1": {
+      "aggregate_label": "simple",
       "clauses": [
         "Summarize this server log."
       ],
-      "task_types": [
-        "summarization"
-      ],
-      "aggregate_label": "simple",
-      "route": "INT4:leaf",
       "dag_shape": [
         [
           "root",
@@ -82,50 +12,274 @@
           "leaf"
         ]
       ],
-      "planned_llm_calls": 1
+      "planned_llm_calls": 1,
+      "route": "INT4:leaf",
+      "task_types": [
+        "summarization"
+      ]
     },
     "SEG-2": {
+      "aggregate_label": "complex",
       "clauses": [
         "Summarize the quarterly engineering report for executive leadership. Focus on the major reliability milestones achieved during Q3. Highlight any incidents that caused customer-facing downtime. Include the root causes identified during postmortems. Keep the tone neutral and factual throughout. Avoid mentioning internal team names or individual contributors. Limit the entire summary to three short paragraphs. Use plain language suitable for non-technical stakeholders. Emphasize concrete metrics such as latency and uptime percentages. Do not include speculative future roadmap items."
       ],
-      "task_types": [
-        "summarization"
-      ],
-      "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "shape_router"
         ]
       ],
-      "planned_llm_calls": 1
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "summarization"
+      ]
     },
     "SEG-3": {
+      "aggregate_label": "complex",
       "clauses": [
         "Explain the research and development budget for next year."
       ],
-      "task_types": [
-        "summarization"
-      ],
-      "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "shape_router"
         ]
       ],
-      "planned_llm_calls": 1
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "summarization"
+      ]
     }
   },
-  "_meta": {
-    "reason": "flags-on allow-list after split_payload and _DEPENDENT_REF fixes",
-    "commit": "de860ec",
-    "updated_at": "2026-12-19T08:35:25.533336+00:00",
-    "flags_off": false,
-    "prompt_count": 5
-  }
+  "frozen": {
+    "bank_code_generation_01": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "write a python function that sorts a list of dicts by key"
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "bank_code_generation_02": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "fix this bug in my javascript code"
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "bank_code_generation_03": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "refactor this loop to use a generator"
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "bank_code_generation_04": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "implement a binary search in rust"
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "bank_code_generation_05": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "write a regex that validates iso dates"
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "bank_code_generation_06": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "convert this function to async await style"
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "eval_code_001": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "Implement a Python context manager for a database transaction."
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "eval_code_002": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "Create a TypeScript function that groups records by status."
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "eval_ext_001": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "Return every IP address found in these logs."
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "extraction"
+      ]
+    },
+    "eval_seg_001": {
+      "aggregate_label": "complex",
+      "clauses": [
+        "Write code that prints \"and then continue\" to the console."
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "code_generation"
+      ]
+    },
+    "gen_mixed_110L": {
+      "aggregate_label": "mixed_intent",
+      "clauses": [
+        "Analyze this log:\nCount the HTTP status codes",
+        "list the most frequent error message",
+        "summarize the incident."
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "extraction",
+        "extraction",
+        "summarization"
+      ]
+    },
+    "gen_mixed_40L": {
+      "aggregate_label": "mixed_intent",
+      "clauses": [
+        "Analyze this log:\nCount the HTTP status codes",
+        "list the most frequent error message",
+        "summarize the incident."
+      ],
+      "dag_shape": [
+        [
+          "root",
+          "INT8",
+          "shape_router"
+        ]
+      ],
+      "planned_llm_calls": 1,
+      "route": "INT8:shape_router",
+      "task_types": [
+        "extraction",
+        "extraction",
+        "summarization"
+      ]
+    }
+  },
+  "reason": "test-v4 flags ON: ROUGE_FIX_SHAPE_ROUTER routes single-clause complex and shared-payload prompts to INT8:shape_router"
 }

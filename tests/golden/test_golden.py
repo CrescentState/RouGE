@@ -14,11 +14,21 @@ EXPECTED_FLAGS_ON_PATH = GOLDEN_DIR / "expected_flags_on.json"
 # Explicit allow-list of prompts expected to change when all fix flags are ON.
 # Each entry names the single responsible flag and verified reason:
 FLAGS_ON_ALLOW_LIST = {
-    "gen_mixed_40L": "ROUGE_FIX_SEGMENTATION: strips the 40-line unlabeled ISO-Z log into payload while keeping all 3 instructions",
-    "gen_mixed_110L": "ROUGE_FIX_SEGMENTATION: strips the 110-line unlabeled ISO-Z log into payload while keeping all 3 instructions",
+    "bank_code_generation_01": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "bank_code_generation_02": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "bank_code_generation_03": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "bank_code_generation_04": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "bank_code_generation_05": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "bank_code_generation_06": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "eval_ext_001": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "eval_code_001": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "eval_code_002": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex code prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "eval_seg_001": "ROUGE_FIX_SHAPE_ROUTER: single-clause complex prompt routes to INT8:shape_router (single_clause) instead of breakeven_direct",
+    "gen_mixed_40L": "ROUGE_FIX_SEGMENTATION + ROUGE_FIX_SHAPE_ROUTER: strips 40-line ISO-Z log into payload while keeping 3 instructions, then shared_payload routes to 1 INT8:shape_router call",
+    "gen_mixed_110L": "ROUGE_FIX_SEGMENTATION + ROUGE_FIX_SHAPE_ROUTER: strips 110-line ISO-Z log into payload while keeping 3 instructions, then shared_payload routes to 1 INT8:shape_router call",
     "SEG-1": "ROUGE_FIX_SEGMENTATION: masks the unlabeled 110-line ISO-Z log as payload (2 -> 1 clause, INT8 fallback -> INT4 leaf)",
-    "SEG-2": "ROUGE_FIX_SEGMENTATION: attaches non-task-verb sentences to the first clause (10 -> 1 clause)",
-    "SEG-3": "ROUGE_FIX_SEGMENTATION: avoids splitting on adjective 'next year' (2 -> 1 clause)",
+    "SEG-2": "ROUGE_FIX_SEGMENTATION + ROUGE_FIX_SHAPE_ROUTER: merges non-task-verb sentences (10 -> 1 clause), then single_clause routes to INT8:shape_router",
+    "SEG-3": "ROUGE_FIX_SEGMENTATION + ROUGE_FIX_SHAPE_ROUTER: avoids splitting on adjective 'next year' (2 -> 1 clause), then single_clause routes to INT8:shape_router",
 }
 
 
@@ -50,6 +60,10 @@ def test_golden_flags_on(monkeypatch) -> None:
         "ROUGE_FIX_TOKEN_GATE",
         "ROUGE_FIX_VRAM_COST",
         "ROUGE_FIX_CONCAT",
+        "ROUGE_FIX_LEAF_FACTS",
+        "ROUGE_FIX_DIRECT_PROMPT",
+        "ROUGE_FIX_SHAPE_ROUTER",
+        "ROUGE_FIX_LEAF_STOP",
     ):
         monkeypatch.setenv(flag, "1")
     monkeypatch.setenv("ROUGE_LEAF_SLICE_LINES", "15")
