@@ -807,11 +807,34 @@ def _rule_plan_hook(
     variant = os.environ.get("ROUGE_PLAN_VARIANT", "a").strip().lower()
     mod = importlib.import_module("DAG.rule_plan_" + os.environ.get("ROUGE_PLAN_VARIANT", "a"))
     plan = mod.rules_plan(clean_prompt, classification)
+    deps_on = _switch("ROUGE_PLAN_DAG_DEPS", default_on=False)
     if not plan or plan.get("decision") != "split":
+        # Under ROUGE_PLAN_DAG_DEPS=1, keep inline bulleted notes (non-log shared_payload)
+        # intact on a single INT8 call with DIRECT_SYSTEM_PROMPT instead of splitting notes
+        # or dropping them into INT4 breakeven_direct.
+        if (
+            deps_on
+            and plan
+            and plan.get("reason") == "shared_payload"
+            and not (classification.payload or any(c.payload for c in classification.clauses))
+        ):
+            return _direct_answer(
+                run_id=run_id,
+                clean_prompt=clean_prompt,
+                classification=classification,
+                token_length=sum(c.token_count for c in classification.clauses),
+                engine="INT8",
+                purpose="rule_plan_single",
+                resolved_via="rule_plan_single",
+                note="Inline bulleted payload served directly by INT8 to preserve full context.",
+                classify_note=classify_note,
+                max_tokens=BREAKEVEN_MAX_TOKENS,
+                system_prompt=DIRECT_SYSTEM_PROMPT,
+                gate_reason="rule_plan:inline_payload_int8",
+            )
         return None
     clauses = plan["clauses"]
     deps = plan.get("deps") or []
-    deps_on = _switch("ROUGE_PLAN_DAG_DEPS", default_on=False)
     slim_on = _switch("ROUGE_PLAN_SLIM", default_on=False)
     leaf_stop, checks_on = _switch("ROUGE_FIX_LEAF_STOP", default_on=False), _switch("ROUGE_PLAN_CHECKS", default_on=False)
     order = mod.topo_order(len(clauses), deps) if deps_on and hasattr(mod, "topo_order") else list(range(len(clauses)))
@@ -846,9 +869,14 @@ def _rule_plan_hook(
             ctx_blocks = []
             for p in prereqs[i]:
                 if p in results_by_idx and results_by_idx[p].response.strip():
+                    p_res = results_by_idx[p]
+                    if p_res.engine == "PYTHON":
+                        p_body = f"{p_res.instruction.strip()} = {p_res.response.strip()}"
+                    else:
+                        p_body = p_res.response.strip()
                     p_label = clauses[p]["type"].capitalize() if len(prereqs[i]) > 1 else ""
                     hdr = f"{p_label}:" if p_label else "Context:"
-                    ctx_blocks.append(f"{hdr}\n{results_by_idx[p].response.strip()}")
+                    ctx_blocks.append(f"{hdr}\n{p_body}")
             core_prompt = "\n\n".join(ctx_blocks) + f"\n\nTask: {ltxt}" if ctx_blocks else ltxt
         else:
             core_prompt = ltxt

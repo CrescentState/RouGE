@@ -150,3 +150,37 @@ def test_downstream_requirements_and_table_chain(monkeypatch) -> None:
     joined = rpb.render_join(plan, ["Story.", "Maya", "| Name | Eyes | Nose | Hair |\n|---|---|---|---|\n| Maya | Brown | Small | Black |"])
     assert "### 2. List: the characters" in joined
     assert "### 3. Table: feature of the characters" in joined
+
+
+def test_real_world_fixes(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+
+    # 1. Bullet formatting for plain multi-line lists
+    list_plan = rpb.rules_plan("List five fruits, then write a haiku about autumn, and convert 72 Fahrenheit to Celsius.")
+    assert list_plan is not None
+    rendered_list = rpb.render_join(list_plan, ["Apple\nBanana\nCherry", "Leaves fall", "22.22"])
+    assert "- Apple\n- Banana\n- Cherry" in rendered_list
+
+    # 2. Bash `find /path -name` counts as valid code
+    assert rpb.looks_like_code('find /path/to/search -name "*.log" -mtime -7')
+
+    # 3. Inline bulleted meeting notes detected as shared_payload
+    notes = "Summarize these meeting notes and list all action items with owners:\n- Priya: fix login\n- Dev: rotate keys\n- Ananya: send deck"
+    p_notes = rpb.rules_plan(notes)
+    assert p_notes is not None and p_notes["decision"] == "single" and p_notes["reason"] == "shared_payload"
+
+    # 4. Arithmetic verbs + cross-clause links + factual INT8 routing
+    p_disc = rpb.rules_plan("Calculate 15% of 4,800 and draft a short message telling the customer their discount amount.")
+    assert p_disc is not None and p_disc["decision"] == "split" and p_disc["deps"] == [[1, 0]]
+    assert p_disc["clauses"][0]["route"] == "PYTHON"
+
+    p_code = rpb.rules_plan("Write a Python function to parse a CSV string into a list of dicts and explain how it handles missing values.")
+    assert p_code is not None and p_code["decision"] == "split" and p_code["deps"] == [[1, 0]]
+
+    p_cookies = rpb.rules_plan("Explain how HTTP cookies differ from localStorage in two sentences, and write a one-line quiz question about it.")
+    assert p_cookies is not None and p_cookies["clauses"][0]["route"] == "INT8"
+
+    p_work = rpb.rules_plan("Suggest a 3-day beginner home workout plan with no equipment, and make a table showing the day, target muscle group, and duration.")
+    assert p_work is not None and p_work["decision"] == "split"
+    assert "named characters" not in rpb.downstream_requirements_hint(p_work["clauses"], p_work["deps"], 0)

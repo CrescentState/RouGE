@@ -216,7 +216,7 @@ _TASK_VERB_START_RE = re.compile(
     r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?"
     r"(?:write|create|list|give|explain|summari[sz]e|describe|calculate|compute|"
     r"convert|translate|make|decide|check|find|count|generate|compose|draft|"
-    r"outline|tell|show|build|sort|compare|another\s+that|one\s+that)\b",
+    r"outline|tell|show|build|sort|compare|multiply|add|subtract|divide|another\s+that|one\s+that)\b",
     re.IGNORECASE,
 )
 
@@ -282,6 +282,9 @@ _LANG_NAME_RE = re.compile(
 )
 
 
+_BULLET_LINE_RE = re.compile(r"^\s*[-*•]\s+\S+", re.MULTILINE)
+
+
 def _has_shared_payload(prompt: str, classification: Any) -> bool:
     if classification is not None:
         if getattr(classification, "payload", ""):
@@ -294,6 +297,8 @@ def _has_shared_payload(prompt: str, classification: Any) -> bool:
         return True
     if len(_FENCED_BLOCK_RE.findall(prompt)) >= 1 and len(prompt.splitlines()) >= 10:
         return True
+    if _flag_on("ROUGE_PLAN_DAG_DEPS") and len(_BULLET_LINE_RE.findall(prompt)) >= 3:
+        return True
     return False
 
 
@@ -304,6 +309,8 @@ def _split_clauses_b(prompt: str) -> tuple[list[str], int]:
         return [], 0
     # Strip trailing/embedded fenced blocks before splitting
     text = _FENCED_BLOCK_RE.sub("", text).strip()
+    if _flag_on("ROUGE_PLAN_DAG_DEPS"):
+        text = re.sub(r"^(?:hey|hi|hello)\s*,?\s*(?:can|could)\s+(?:you|u)\s+", "", text, flags=re.IGNORECASE).strip()
 
     ambiguous_connectors = 0
     # First split on strong boundaries: sentence ends, semicolons, explicit connectors,
@@ -345,8 +352,19 @@ def _split_clauses_b(prompt: str) -> tuple[list[str], int]:
 
 
 _DEPS_EXTRA_DOMAINS: dict[str, re.Pattern[str]] = {
-    "list": re.compile(r"\b(?:characters?|cast)\b", re.IGNORECASE),
-    "explain": re.compile(r"\b(?:moral|theme|subject\s+line|quiz\s+question|decide\s+whether)\b", re.IGNORECASE),
+    "maths": re.compile(r"\b(?:multiply|add|subtract|divide)\b", re.IGNORECASE),
+    "creative": re.compile(
+        r"\b(?:draft|message|letter|cover\s+letter|bug\s+report|slack|itinerary|recipe|workout)\b",
+        re.IGNORECASE,
+    ),
+    "list": re.compile(
+        r"\b(?:characters?|cast|ingredients?|agenda|action\s+items?|questions?|table)\b",
+        re.IGNORECASE,
+    ),
+    "explain": re.compile(
+        r"\b(?:moral|theme|subject\s+line|quiz\s+question|decide\s+whether|which\s+one|more\s+formal|differ\s+from|difference|handles?)\b",
+        re.IGNORECASE,
+    ),
 }
 
 _DEPENDENT_REFINEMENT_RE = re.compile(
@@ -367,6 +385,8 @@ def _score_lexicon(text: str) -> tuple[Optional[str], bool]:
             hits = len(pat.findall(text))
             if hits > 0:
                 scores[dom] = scores.get(dom, 0) + hits
+        if solve_arithmetic(text) is not None:
+            return "maths", False
     if not scores:
         return None, True
     # Special priority: explicit "translate" wins over "list", "maths" wins when solve_arithmetic hits
@@ -473,6 +493,42 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
                 src_i = next(i for i, e in enumerate(earlier) if re.search(r"\b(?:poem|story|essay)\b", e, re.IGNORECASE))
                 deps.append([idx, src_i])
                 continue
+            # Cross-clause context: code -> "how/why it ...", maths -> customer/discount message,
+            # email/meeting -> agenda, translate -> "which one / more formal"
+            if re.search(r"\b(?:how|why)\s+it\b", cur_low) and any(d == "code" for d in domains[:idx]):
+                src_i = next(i for i, d in enumerate(domains[:idx]) if d == "code")
+                deps.append([idx, src_i])
+                continue
+            if re.search(r"\b(?:discount|final\s+price|customer|total\s+amount|telling\s+the)\b", cur_low) and any(d == "maths" for d in domains[:idx]):
+                src_i = next(i for i, d in enumerate(domains[:idx]) if d == "maths")
+                deps.append([idx, src_i])
+                continue
+            if re.search(r"\bagenda\b", cur_low) and any(re.search(r"\b(?:email|meeting|review|sprint)\b", e, re.IGNORECASE) for e in earlier):
+                src_i = next(i for i, e in enumerate(earlier) if re.search(r"\b(?:email|meeting|review|sprint)\b", e, re.IGNORECASE))
+                deps.append([idx, src_i])
+                continue
+            if re.search(r"\b(?:which\s+one|more\s+formal|compare\s+them)\b", cur_low) and any(d == "translate" for d in domains[:idx]):
+                src_i = next(i for i, d in enumerate(domains[:idx]) if d == "translate")
+                deps.append([idx, src_i])
+                continue
+            if re.search(r"\b(?:ingredients?|table)\b", cur_low) and any(
+                re.search(r"\b(?:recipe|workout|itinerary|plan|story|list)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                src_i = next(
+                    i for i, e in enumerate(earlier)
+                    if re.search(r"\b(?:recipe|workout|itinerary|plan|story)\b", e, re.IGNORECASE)
+                ) if any(re.search(r"\b(?:recipe|workout|itinerary|plan|story)\b", e, re.IGNORECASE) for e in earlier) else idx - 1
+                deps.append([idx, src_i])
+                continue
+            if re.search(r"\b(?:summary|slack)\b", cur_low) and any(
+                re.search(r"\b(?:bug\s+report|incident|report|email|notes)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                src_i = next(
+                    i for i, e in enumerate(earlier)
+                    if re.search(r"\b(?:bug\s+report|incident|report|email|notes)\b", e, re.IGNORECASE)
+                )
+                deps.append([idx, src_i])
+                continue
 
     if deps:
         return deps, "dependent_clause"
@@ -545,8 +601,15 @@ def downstream_requirements_hint(
         if attrs
         else f"explicitly covering every detail needed for: {'; '.join(table_deps)}"
     )
+    # Note: in creative/table check, don't ask for "3 named characters" unless characters are requested
+    has_chars = any(re.search(r"\b(?:characters?|cast|people|members?)\b", td, re.IGNORECASE) for td in table_deps)
+    if not has_chars:
+        return (
+            f"Include concrete details needed for these follow-up tasks directly in your response "
+            f"(do NOT output the follow-up table itself): {'; '.join(table_deps)}."
+        )
     return (
-        f"Requirements: Keep the story concise (140-180 words) with a complete ending. "
+        f"Requirements: Write a complete story (180-240 words) with a clear beginning, climb/climax, and ending. "
         f"Feature 3 distinct named characters (introduced together in the opening paragraph), "
         f"{attr_clause}. Do NOT write any list, table, or moral after the story."
     )
@@ -575,6 +638,12 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
             return "hard", "INT8", 160 if slim else 200
         if "story" in low:
             return "hard", "INT8", 280 if slim else 400
+        if slim and re.search(r"\b(?:workout|recipe)\b", low):
+            return "hard", "INT8", 280
+        if slim and re.search(r"\b(?:discount|customer)\b", low):
+            return "hard", "INT8", 120
+        if slim and re.search(r"\b(?:bug\s+report|itinerary)\b", low):
+            return "easy", "INT4", 240
         # email or other light creative
         return "easy", "INT4", 160 if slim else 220
     if domain == "list":
@@ -586,6 +655,10 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
     if domain in ("explain", "summary"):
         if slim and re.search(r"\b(?:one[\s-]+line|subject\s+line|quiz\s+question|moral)\b", low):
             return "easy", "INT4", 64
+        if _flag_on("ROUGE_PLAN_DAG_DEPS") and slim and re.search(
+            r"\b(?:differ\s+from|difference|vs\.?|compare|more\s+formal|which\s+one|handles?)\b", low
+        ):
+            return "hard", "INT8", 120
         return "easy", "INT4", 120 if slim else 150
     return "easy", "INT4", 120 if slim else 150
 
@@ -630,7 +703,7 @@ def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
             return "Return only the shell command in one fenced block. No comments or explanation."
         return "Return only concise code in one fenced block. No docstrings, no comments, no example usage, no explanation."
     if clause_type == "translate":
-        return "Translate accurately into the requested language. Output only the translation with no source-language words left untranslated."
+        return "Translate accurately into ALL requested target language(s), clearly labeled. Output only the translation(s) with no source-language words left untranslated."
     if clause_type == "creative":
         if "story" in low:
             return "Write a concise, complete story (130-190 words) with named human characters and a clear beginning, climax, and ending. No title or intro."
@@ -780,7 +853,7 @@ _CODE_INDICATOR_RE = re.compile(
     r"(?:\bdef\s+\w+\s*\(|\bclass\s+\w+|\bfunction\s+\w*\s*\(|"
     r"\b(?:const|let|var)\s+\w+\s*=|=>|"
     r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE\s+TABLE)\b|"
-    r"\bimport\s+\w+|#!|(?:\bdu|\bls|\bfind|\bgrep|\bawk|\bsed)\s+-|"
+    r"\bimport\s+\w+|#!|(?:\bdu|\bls|\bgrep|\bawk|\bsed)\s+-|\bfind\s+\S+|\b(?:git|docker)\s+\w+|\bcurl\s+\S+|"
     r"^\s*\^.*\$|\{[\s\S]{1,}\}|\breturn\s+\S+|print\s*\()",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -1051,7 +1124,7 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
                     for i, cp in enumerate(clause_plans):
                         if cp["type"] == "creative" and "story" in cp["text"].lower():
                             if _has_table_dependent(clause_plans, deps, i):
-                                cp["max_tokens"] = max(cp.get("max_tokens", 280), 340)
+                                cp["max_tokens"] = max(cp.get("max_tokens", 280), 400)
                 # Refine short dependent instructions with explicit antecedent clarity
                 for later, earlier in deps:
                     cp_l = clause_plans[later]
@@ -1259,6 +1332,21 @@ def _cleanup_leaf(clause: ClausePlan, raw_output: str, heading: str) -> str:
         elif "```" not in cleaned:
             lang = _detect_code_lang(clause["text"])
             cleaned = f"```{lang}\n{cleaned}\n```"
+
+    # Under ROUGE_PLAN_SLIM=1, ensure plain multi-line non-table list outputs render
+    # as Markdown bullets so Streamlit doesn't collapse them onto one line.
+    if (
+        _flag_on("ROUGE_PLAN_SLIM")
+        and clause.get("type") == "list"
+        and not is_table_clause(clause.get("text", ""))
+        and not cleaned.startswith("|")
+    ):
+        non_empty = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+        if len(non_empty) >= 2 and all(
+            not re.match(r"^(?:[-*•]|\d+[.)]|#)", ln) and len(ln.split()) <= 16
+            for ln in non_empty
+        ):
+            cleaned = "\n".join(f"- {ln}" for ln in non_empty)
 
     return cleaned
 
