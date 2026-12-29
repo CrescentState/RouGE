@@ -10,6 +10,7 @@ Zero LLM calls inside rules_plan or render_join. Safe arithmetic parser only (no
 from __future__ import annotations
 
 import math
+import os
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Optional, TypedDict
@@ -22,6 +23,14 @@ class ClausePlan(TypedDict, total=False):
     route: str
     max_tokens: int
     signal: str  # optional metadata: "lexicon" | "embedder" | "inherited" | "none"
+    leaf_text: str  # optional expanded text sent to leaf (ROUGE_PLAN_ELLIPSIS=1)
+    expanded_from: str  # optional antecedent clause text
+    check_failed: bool  # optional flag when leaf failed checks after retry
+
+
+def _flag_on(name: str) -> bool:
+    raw = os.getenv(name)
+    return raw is not None and raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class RulePlan(TypedDict):
@@ -470,6 +479,211 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
     return "easy", "INT4", 150
 
 
+_WORD_NUMS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
+}
+_NUM_PAT = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)"
+
+_ELLIPSIS_LEAD_RE = re.compile(
+    r"^(?:also\s+)?(another|one\s+that|one\s+more|a\s+second|also\s+one|the\s+other)\b",
+    re.IGNORECASE,
+)
+_HEAD_VERB_RE = re.compile(
+    r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?"
+    r"((?:write|create|build|generate|compose|draft|list|give\s+me|find|show)\s+.+?)"
+    r"(?:\s+(?:that|which|to|where|for|in|on|about|with)\b|[,;.]|$)",
+    re.IGNORECASE,
+)
+
+
+def _parse_num(raw: str) -> Optional[int]:
+    r = raw.strip().lower()
+    if r.isdigit():
+        return int(r)
+    return _WORD_NUMS.get(r)
+
+
+def expand_ellipsis(prev_text: str, cur_text: str) -> Optional[str]:
+    """Expand an elliptical clause using the prior clause's task verb + object head."""
+    if not prev_text or not cur_text:
+        return None
+    m_lead = _ELLIPSIS_LEAD_RE.match(cur_text.strip())
+    if not m_lead:
+        return None
+    m_head = _HEAD_VERB_RE.match(prev_text.strip())
+    if not m_head:
+        return None
+    head = m_head.group(1).strip(" ,;.")
+    if len(head.split()) < 2:
+        return None
+    lead_word = m_lead.group(1).lower()
+    rest = cur_text.strip()[m_lead.end():].strip()
+    if lead_word in {"one that"}:
+        rest = f"that {rest}".strip()
+    if not rest:
+        return None
+    return f"{head} {rest}"
+
+
+def detect_constraints(text: str) -> list[tuple[str, int]]:
+    """Detect explicit count/length constraints in a clause instruction."""
+    found: list[tuple[str, int]] = []
+    # Sentences: "N-sentence", "in N sentences", "N sentences"
+    m = re.search(rf"\b({_NUM_PAT})[\s-]+sentences?\b", text, re.IGNORECASE)
+    if m:
+        n = _parse_num(m.group(1))
+        if n and n > 0:
+            found.append(("sentences", n))
+    # Lines: "one line", "one-line", "N-line", "N lines"
+    m = re.search(rf"\b({_NUM_PAT})[\s-]+lines?\b", text, re.IGNORECASE)
+    if m:
+        n = _parse_num(m.group(1))
+        if n and n > 0:
+            found.append(("lines", n))
+    # List items: "list N", "give me N", "N tips", "N items"
+    m = re.search(
+        rf"\b(?:list|give\s+me)\s+({_NUM_PAT})\b|\b({_NUM_PAT})\s+(?:tips?|items?)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        n = _parse_num(m.group(1) or m.group(2))
+        if n and n > 0:
+            found.append(("list_items", n))
+    # Words: "N words", "N-word"
+    m = re.search(rf"\b({_NUM_PAT})[\s-]+words?\b", text, re.IGNORECASE)
+    if m:
+        n = _parse_num(m.group(1))
+        if n and n > 0:
+            found.append(("max_words", n))
+    return found
+
+
+def constraint_hint(text: str, *, stronger: bool = False) -> str:
+    """Plain-words constraint line appended to the leaf prompt."""
+    hints: list[str] = []
+    for kind, n in detect_constraints(text):
+        if kind == "sentences":
+            unit = "sentence" if n == 1 else "sentences"
+            hints.append(
+                f"IMPORTANT: Your answer must be EXACTLY {n} {unit} — no more, no fewer."
+                if stronger
+                else f"Use exactly {n} {unit}."
+            )
+        elif kind == "lines":
+            unit = "line" if n == 1 else "lines"
+            hints.append(
+                f"IMPORTANT: Output EXACTLY {n} {unit} only."
+                if stronger
+                else f"Use exactly {n} {unit}."
+            )
+        elif kind == "list_items":
+            unit = "item" if n == 1 else "items"
+            hints.append(
+                f"IMPORTANT: Provide EXACTLY {n} numbered {unit} — no more, no fewer."
+                if stronger
+                else f"Provide exactly {n} {unit}."
+            )
+        elif kind == "max_words":
+            hints.append(
+                f"IMPORTANT: Do NOT exceed {n} words."
+                if stronger
+                else f"Use at most {n} words."
+            )
+    return " ".join(hints)
+
+
+_META_TEXT_START_RE = re.compile(
+    r"^\s*(?:the\s+task\s+is|i\s+will|as\s+an\s+ai|to\s+execute\b|"
+    r"here\s+is\s+a\s+description\s+of\s+what\s+i\s+would)\b",
+    re.IGNORECASE,
+)
+_CODE_INDICATOR_RE = re.compile(
+    r"(?:\bdef\s+\w+\s*\(|\bclass\s+\w+|\bfunction\s+\w*\s*\(|"
+    r"\b(?:const|let|var)\s+\w+\s*=|=>|"
+    r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE\s+TABLE)\b|"
+    r"\bimport\s+\w+|#!|(?:\bdu|\bls|\bfind|\bgrep|\bawk|\bsed)\s+-|"
+    r"^\s*\^.*\$|\{[\s\S]{1,}\}|\breturn\s+\S+|print\s*\()",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def looks_like_code(text: str) -> bool:
+    """True when output contains plausible code/command/SQL/regex syntax."""
+    if not text or not text.strip():
+        return False
+    stripped = text.strip()
+    if _META_TEXT_START_RE.match(stripped):
+        return False
+    # Check inside fenced block if present
+    inner = re.sub(r"^```\w*\s*\n?|\n?```$", "", stripped).strip()
+    if not inner:
+        return False
+    # Single-line regex literal (e.g. ^[a-zA-Z0-9._%+-]+@...)
+    if len(inner.splitlines()) == 1 and re.search(r"[\[\]()\\^+*?].*@", inner):
+        return True
+    return bool(_CODE_INDICATOR_RE.search(inner))
+
+
+def is_meta_text(instruction: str, output: str) -> bool:
+    """Detect meta-commentary or echoed instruction (>60% token overlap)."""
+    out = (output or "").strip()
+    if not out:
+        return True
+    if _META_TEXT_START_RE.match(out):
+        return True
+    out_toks = re.findall(r"[a-z0-9]+", out.lower())
+    ins_toks = set(re.findall(r"[a-z0-9]+", (instruction or "").lower()))
+    if len(out_toks) >= 4 and len(ins_toks) >= 4:
+        overlap = sum(1 for t in out_toks if t in ins_toks) / len(out_toks)
+        if overlap > 0.60 and not looks_like_code(out):
+            return True
+    return False
+
+
+def _strip_code_fences(text: str) -> str:
+    return re.sub(r"```.*?```", "", text, flags=re.DOTALL).strip()
+
+
+def check_leaf_output(clause_text: str, output: str, clause_type: str = "") -> tuple[bool, str]:
+    """Deterministic post-leaf check (returns (ok, reason))."""
+    raw = (output or "").strip()
+    if not raw:
+        return False, "empty_output"
+    if is_meta_text(clause_text, raw):
+        return False, "meta_text"
+    if clause_type == "code" and not looks_like_code(raw):
+        return False, "no_valid_code"
+
+    non_code = _strip_code_fences(raw)
+    for kind, n in detect_constraints(clause_text):
+        if kind == "sentences":
+            safe = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", non_code)
+            safe = re.sub(r"(?m)^\s*\d+\.\s+", "", safe)
+            sents = [s.strip() for s in re.split(r"[.!?]+(?:\s+|$)", safe) if s.strip()]
+            if len(sents) != n:
+                return False, f"sentences={len(sents)}!=expected({n})"
+        elif kind == "lines":
+            non_empty = [ln for ln in non_code.splitlines() if ln.strip()]
+            if len(non_empty) != n:
+                return False, f"lines={len(non_empty)}!=expected({n})"
+        elif kind == "list_items":
+            bullets = [
+                ln for ln in non_code.splitlines()
+                if re.match(r"^\s*(?:\d+[.)]|[-*•])\s+\S+", ln)
+            ]
+            count = len(bullets)
+            if count != n:
+                return False, f"list_items={count}!=expected({n})"
+        elif kind == "max_words":
+            words = re.findall(r"\S+", non_code)
+            if len(words) > n:
+                return False, f"words={len(words)}>max({n})"
+    return True, "ok"
+
+
 def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
     """Produce a deterministic RulePlan with zero model calls."""
     if not prompt or not prompt.strip():
@@ -521,11 +735,14 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
     clause_plans: list[ClausePlan] = []
     domains: list[str] = []
     confidence = 1.0
+    ellipsis_on = _flag_on("ROUGE_PLAN_ELLIPSIS")
 
     for idx, ctext in enumerate(clauses_text):
         dom, need_tie = _score_lexicon(ctext)
         signal = "lexicon"
         c_conf = 1.0
+        expanded_text: Optional[str] = None
+        expanded_from: Optional[str] = None
 
         # Completion NP ("another that checks...") inherits previous clause's domain
         if need_tie and idx > 0 and re.match(r"^(?:another|one)\s+that\b", ctext, re.IGNORECASE):
@@ -535,6 +752,14 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
                 signal = "inherited"
                 c_conf = 0.9
                 need_tie = False
+
+        if ellipsis_on and _ELLIPSIS_LEAD_RE.match(ctext):
+            cand = expand_ellipsis(clauses_text[idx - 1], ctext) if idx > 0 else None
+            if cand is not None:
+                expanded_text = cand
+                expanded_from = clauses_text[idx - 1]
+            else:
+                confidence = max(0.0, confidence - 0.3)
 
         if need_tie:
             emb_dom, emb_conf = _embedder_tiebreak(ctext, classification)
@@ -549,16 +774,19 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
 
         assert dom is not None
         difficulty, route, max_tok = _route_and_budget(ctext, dom)
-        clause_plans.append(
-            ClausePlan(
-                text=ctext,
-                type=dom,
-                difficulty=difficulty,
-                route=route,
-                max_tokens=max_tok,
-                signal=signal,
-            )
+        cp: ClausePlan = ClausePlan(
+            text=ctext,
+            type=dom,
+            difficulty=difficulty,
+            route=route,
+            max_tokens=max_tok,
+            signal=signal,
         )
+        if expanded_text is not None:
+            cp["leaf_text"] = expanded_text
+        if expanded_from is not None:
+            cp["expanded_from"] = expanded_from
+        clause_plans.append(cp)
         domains.append(dom)
         confidence *= c_conf
 
@@ -729,10 +957,20 @@ def _cleanup_leaf(clause: ClausePlan, raw_output: str, heading: str) -> str:
     if not cleaned:
         cleaned = original
 
-    # Ensure code leaves are fenced
-    if clause.get("type") == "code" and "```" not in cleaned:
-        lang = _detect_code_lang(clause["text"])
-        cleaned = f"```{lang}\n{cleaned}\n```"
+    # Ensure code leaves are fenced ONLY when content looks like real code
+    if clause.get("type") == "code":
+        checks_on = _flag_on("ROUGE_PLAN_CHECKS")
+        if checks_on:
+            if not looks_like_code(cleaned):
+                marker = "(no valid code produced)"
+                if marker not in cleaned:
+                    cleaned = f"{marker}\n\n{cleaned}"
+            elif "```" not in cleaned:
+                lang = _detect_code_lang(clause.get("leaf_text") or clause["text"])
+                cleaned = f"```{lang}\n{cleaned}\n```"
+        elif "```" not in cleaned:
+            lang = _detect_code_lang(clause["text"])
+            cleaned = f"```{lang}\n{cleaned}\n```"
 
     return cleaned
 

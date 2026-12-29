@@ -794,6 +794,9 @@ class PipelineResult:
     plan_reason: str | None = None
     join_mode: str | None = None
     n_python_leaves: int = 0
+    n_leaf_retries: int = 0
+    retry_tokens: int = 0
+    check_failed_clauses: list[str] = field(default_factory=list)
 
 
 def _rule_plan_hook(
@@ -806,25 +809,36 @@ def _rule_plan_hook(
     plan = mod.rules_plan(clean_prompt, classification)
     if not plan or plan.get("decision") != "split":
         return None
-    tasks, py_leaves, leaf_stop = [], 0, _switch("ROUGE_FIX_LEAF_STOP", default_on=False)
+    tasks, py_leaves, retries, retry_tok, failed_cls = [], 0, 0, 0, []
+    leaf_stop, checks_on = _switch("ROUGE_FIX_LEAF_STOP", default_on=False), _switch("ROUGE_PLAN_CHECKS", default_on=False)
     for i, c in enumerate(plan["clauses"]):
-        route, txt, ans = c["route"], c["text"], mod.solve_arithmetic(c["text"]) if c["route"] == "PYTHON" else None
+        route, txt, ltxt = c["route"], c["text"], c.get("leaf_text") or c["text"]
+        ans = mod.solve_arithmetic(txt) if route == "PYTHON" else None
         if route == "PYTHON" and ans is not None:
             py_leaves += 1
             tasks.append(TaskResult(f"rp_{i}", txt, ans, "python", engine="PYTHON"))
-        else:
-            eng = "INT4" if route == "INT4" else "INT8"
-            mt = (LEAF_STOP_TOKEN_CAPS.get(c["type"], LEAF_STOP_DEFAULT_MAX_TOKENS) if leaf_stop else c.get("max_tokens", LEAF_MAX_TOKENS))
-            gen = (generate_int4 if eng == "INT4" else generate_int8)(txt, request_id=f"{run_id}:rp_{i}", system_prompt=LEAF_SYSTEM_PROMPT, max_tokens=mt, purpose="leaf")
-            tasks.append(_task_from_generation(node_id=f"rp_{i}", instruction=txt, resolved_via="leaf", generation=gen, engine=eng))
-    use_tpl = _switch("ROUGE_JOIN_TEMPLATE", default_on=False)
-    if use_tpl:
+            continue
+        eng = "INT4" if route == "INT4" else "INT8"
+        mt = LEAF_STOP_TOKEN_CAPS.get(c["type"], LEAF_STOP_DEFAULT_MAX_TOKENS) if leaf_stop else c.get("max_tokens", LEAF_MAX_TOKENS)
+        hint = mod.constraint_hint(txt) if checks_on and hasattr(mod, "constraint_hint") else ""
+        prompt_sent = f"{ltxt}\n{hint}" if hint else ltxt
+        gen = (generate_int4 if eng == "INT4" else generate_int8)(prompt_sent, request_id=f"{run_id}:rp_{i}", system_prompt=LEAF_SYSTEM_PROMPT, max_tokens=mt, purpose="leaf")
+        if checks_on and hasattr(mod, "check_leaf_output") and not mod.check_leaf_output(txt, gen.response, c["type"])[0]:
+            retries, retry_tok = retries + 1, retry_tok + gen.generated_tokens
+            sh = mod.constraint_hint(txt, stronger=True) if eng == "INT8" else hint
+            rprompt = f"{ltxt}\n{sh}" if sh else ltxt
+            eng, gen = "INT8", generate_int8(rprompt, request_id=f"{run_id}:rp_{i}:retry", system_prompt=LEAF_SYSTEM_PROMPT, max_tokens=mt, purpose="leaf")
+            if not mod.check_leaf_output(txt, gen.response, c["type"])[0]:
+                c["check_failed"] = True
+                failed_cls.append(f"rp_{i}")
+        tasks.append(_task_from_generation(node_id=f"rp_{i}", instruction=txt, resolved_via="leaf", generation=gen, engine=eng))
+    if _switch("ROUGE_JOIN_TEMPLATE", default_on=False):
         final_answer, final_gen, join_mode = mod.render_join(plan, [t.response for t in tasks]), None, "template"
     else:
         final_gen, _ = _synthesize(clean_prompt, tasks, run_id)
         final_answer, join_mode = final_gen.response, "model"
     tree = DecompNode("root", clean_prompt, classification.aggregate_label, sum(c.token_count for c in classification.clauses), 0, resolved_via="rule_plan")
-    return PipelineResult(run_id, classification, tree, tasks, final_answer, [classify_note], 0, final_gen, f"rule_plan:{plan['reason']}", variant, plan["confidence"], plan["reason"], join_mode, py_leaves)
+    return PipelineResult(run_id, classification, tree, tasks, final_answer, [classify_note], 0, final_gen, f"rule_plan:{plan['reason']}", variant, plan["confidence"], plan["reason"], join_mode, py_leaves, retries, retry_tok, failed_cls)
 
 
 def _executable_nodes(node: DecompNode) -> list[DecompNode]:

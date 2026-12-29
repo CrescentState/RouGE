@@ -282,3 +282,190 @@ def test_rule_plan_hook_variant_b_template_join(monkeypatch) -> None:
     assert calls[1][0] == "INT4" and calls[1][2] == 150
     assert "17% of 2340 = 397.8" in res.final_answer
     assert "```python" in res.final_answer
+
+
+# --------------------------------------------------------------------------- #
+# 5. Variant B v1.1: ROUGE_PLAN_ELLIPSIS & ROUGE_PLAN_CHECKS
+# --------------------------------------------------------------------------- #
+
+def test_v1_1_ellipsis_expansion_and_missing_antecedent(monkeypatch) -> None:
+    # Flag OFF -> no leaf_text added
+    monkeypatch.delenv("ROUGE_PLAN_ELLIPSIS", raising=False)
+    mp02_prompt = "Write a Python function that reverses a string and another that checks whether a number is prime."
+    plan_off = rpb.rules_plan(mp02_prompt)
+    assert plan_off is not None and plan_off["decision"] == "split"
+    assert "leaf_text" not in plan_off["clauses"][1]
+
+    # Flag ON -> mp02 expands leaf_text while keeping clause["text"] unchanged
+    monkeypatch.setenv("ROUGE_PLAN_ELLIPSIS", "1")
+    plan_on = rpb.rules_plan(mp02_prompt)
+    assert plan_on is not None and plan_on["decision"] == "split"
+    assert plan_on["clauses"][1]["text"] == "another that checks whether a number is prime"
+    assert plan_on["clauses"][1]["leaf_text"] == "Write a Python function that checks whether a number is prime"
+    assert plan_on["clauses"][1]["expanded_from"] == "Write a Python function that reverses a string"
+
+    # No confident antecedent -> confidence drops by 0.3 (and returns single if < 0.6)
+    monkeypatch.setenv("ROUGE_PLAN_ELLIPSIS", "1")
+    no_ant = rpb.rules_plan("Hello there and another that checks primes.")
+    assert no_ant is not None and no_ant["decision"] == "single"
+    assert no_ant["confidence"] < 0.6
+    assert rpb.expand_ellipsis("Hello", "another that checks primes") is None
+
+
+def test_v1_1_constraint_detection_and_checks() -> None:
+    assert ("sentences", 2) in rpb.detect_constraints("write a two-sentence description of photosynthesis")
+    assert ("sentences", 3) in rpb.detect_constraints("explain DNS in 3 sentences")
+    assert ("lines", 1) in rpb.detect_constraints("write a one-line quiz question")
+    assert ("lines", 6) in rpb.detect_constraints("give a 6-line Python example")
+    assert ("list_items", 5) in rpb.detect_constraints("List 5 fruits")
+    assert ("list_items", 3) in rpb.detect_constraints("Give me 3 tips")
+    assert ("max_words", 50) in rpb.detect_constraints("explain gravity in 50 words")
+
+    # Sentence check pass & fail
+    assert rpb.check_leaf_output("in 2 sentences", "First sentence. Second sentence.")[0] is True
+    assert rpb.check_leaf_output("in 2 sentences", "Only one sentence.")[0] is False
+    # Line check pass & fail
+    assert rpb.check_leaf_output("one-line question", "What is water?")[0] is True
+    assert rpb.check_leaf_output("one-line question", "Line one.\nLine two.")[0] is False
+    # List item check pass & fail
+    assert rpb.check_leaf_output("List 3 items", "1. A\n2. B\n3. C")[0] is True
+    assert rpb.check_leaf_output("List 3 items", "1. A\n2. B")[0] is False
+    # Word limit pass & fail
+    assert rpb.check_leaf_output("in 5 words", "One two three four")[0] is True
+    assert rpb.check_leaf_output("in 5 words", "One two three four five six")[0] is False
+    # Meta-text detector
+    assert rpb.is_meta_text("write a prime checker", "The task is to write a prime checker.") is True
+    assert rpb.is_meta_text("explain DNS", "I will explain DNS clearly.") is True
+    assert rpb.is_meta_text("write a poem", "As an AI language model, I cannot.") is True
+    assert rpb.is_meta_text(
+        "write a function that checks whether a number is prime",
+        "function that checks whether a number is prime",
+    ) is True
+    assert rpb.is_meta_text("write a prime checker", "def is_prime(n): return n > 1") is False
+
+
+def test_v1_1_retry_logic_int4_to_int8_and_max_one_retry(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_RULES", "1")
+    monkeypatch.setenv("ROUGE_PLAN_VARIANT", "b")
+    monkeypatch.setenv("ROUGE_JOIN_TEMPLATE", "1")
+    monkeypatch.setenv("ROUGE_PLAN_CHECKS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_ELLIPSIS", "1")
+
+    prompt = "Summarise the water cycle in two sentences and also calculate 15% of 880."
+    fake_cls = ClassificationResult(
+        prompt_id="retry1",
+        clauses=[Clause(id=1, text=prompt, task_type="summarization", confidence=0.8, margin=0.2, token_count=12, base_entropy="low")],
+        aggregate_label="mixed_intent",
+        segmentation_method="sentence_split_conjunction",
+    )
+    monkeypatch.setattr(pipeline, "classify", lambda *a, **kw: fake_cls)
+
+    calls = []
+
+    def fake_int4(text: str, **kw):
+        calls.append(("INT4", text))
+        # Fail 2-sentence check on INT4 (1 sentence only)
+        return GenerationResult("Water evaporates and falls as rain.", 20, 9, kw["max_tokens"], 8192)
+
+    def fake_int8(text: str, **kw):
+        calls.append(("INT8", text))
+        # Pass on INT8 retry (2 sentences)
+        return GenerationResult("Water evaporates into clouds. It then falls back as rain.", 20, 14, kw["max_tokens"], 8192)
+
+    monkeypatch.setattr(pipeline, "generate_int4", fake_int4)
+    monkeypatch.setattr(pipeline, "generate_int8", fake_int8)
+    res = pipeline.run_pipeline(prompt, pipeline_id="retry_i4")
+    assert len(calls) == 2
+    assert calls[0][0] == "INT4" and calls[1][0] == "INT8"
+    assert calls[0][1] == calls[1][1]  # INT4->INT8 uses same prompt
+    assert res.n_leaf_retries == 1
+    assert res.retry_tokens == 9
+    assert res.check_failed_clauses == []
+
+    # INT8 fail -> stronger retry once, still fail -> check_failed=True, max 1 retry
+    calls.clear()
+    mp02 = "Write a Python function that reverses a string and another that checks whether a number is prime."
+    fake_cls2 = ClassificationResult(
+        prompt_id="retry2",
+        clauses=[Clause(id=1, text=mp02, task_type="code_generation", confidence=0.8, margin=0.2, token_count=12, base_entropy="high")],
+        aggregate_label="mixed_intent",
+        segmentation_method="sentence_split_conjunction",
+    )
+    monkeypatch.setattr(pipeline, "classify", lambda *a, **kw: fake_cls2)
+
+    def fake_int8_bad(text: str, **kw):
+        calls.append(("INT8", text))
+        if "checks whether a number is prime" in text:
+            return GenerationResult("The task is to execute a task.", 20, 7, kw["max_tokens"], 8192)
+        return GenerationResult("def reverse_string(s): return s[::-1]", 20, 10, kw["max_tokens"], 8192)
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_int8_bad)
+    res2 = pipeline.run_pipeline(mp02, pipeline_id="retry_i8")
+    assert res2.n_leaf_retries == 1
+    assert res2.retry_tokens == 7
+    assert res2.check_failed_clauses == ["rp_1"]
+    assert len(calls) == 3  # rp_0 (1) + rp_1 (1 + 1 retry)
+    assert "(no valid code produced)" in res2.final_answer
+    assert "```\nThe task is" not in res2.final_answer
+
+
+def test_v1_1_render_join_does_not_fence_plain_sentence(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_CHECKS", "1")
+    plan: rpb.RulePlan = {
+        "decision": "split",
+        "clauses": [
+            {"text": "another that checks whether a number is prime", "type": "code", "difficulty": "hard", "route": "INT8"}
+        ],
+        "deps": [],
+        "confidence": 0.9,
+        "reason": "test",
+    }
+    out = rpb.render_join(plan, ["The task is to execute a task that checks whether a number is prime."])
+    assert "```" not in out
+    assert "(no valid code produced)" in out
+    assert rpb.render_join(plan, ["The task is to execute a task that checks whether a number is prime."]) == out
+
+
+def test_v1_1_plan_eval_off_and_on_csv(monkeypatch) -> None:
+    monkeypatch.delenv("ROUGE_PLAN_ELLIPSIS", raising=False)
+    monkeypatch.delenv("ROUGE_PLAN_CHECKS", raising=False)
+    off_metrics = evaluate_plan_set(write_csv=False)
+    assert off_metrics["decision_accuracy"] == 1.0
+    assert off_metrics["clause_text_match_rate"] == 1.0
+
+    monkeypatch.setenv("ROUGE_PLAN_ELLIPSIS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_CHECKS", "1")
+    on_metrics = evaluate_plan_set(write_csv=False)
+    assert on_metrics["decision_accuracy"] == 1.0
+    assert on_metrics["false_split_rate"] == 0.0
+    assert on_metrics["missed_split_rate"] == 0.0
+    assert on_metrics["clause_text_match_rate"] == 1.0
+    assert on_metrics["type_accuracy"] == 1.0
+    assert on_metrics["difficulty_accuracy"] == 1.0
+    assert on_metrics["route_accuracy"] == 1.0
+
+    # Save v1.1 eval CSV with flags ON
+    out_csv = ROOT / "B_plan_eval_results_v1_1.csv"
+    data = json.loads(EVAL_SET_PATH.read_text(encoding="utf-8"))
+    log_40 = "\n".join(log_lines(40, seed=7))
+    with out_csv.open("w", newline="", encoding="utf-8") as cf:
+        w = csv.writer(cf)
+        w.writerow([
+            "id", "expected_decision", "predicted_decision", "decision_ok",
+            "expected_reason", "predicted_reason", "confidence",
+            "expanded_clauses", "signals", "deps",
+        ])
+        for item in data["prompts"]:
+            plan = rpb.rules_plan(item["prompt"].replace("{{LOG_40}}", log_40))
+            assert plan is not None
+            exp_cls = [
+                {"text": c["text"], "leaf_text": c["leaf_text"]}
+                for c in plan["clauses"] if "leaf_text" in c
+            ]
+            w.writerow([
+                item["id"], item["expected"]["decision"], plan["decision"],
+                int(plan["decision"] == item["expected"]["decision"]),
+                item["expected"]["reason"], plan["reason"], plan["confidence"],
+                json.dumps(exp_cls), json.dumps([c.get("signal", "none") for c in plan["clauses"]]),
+                json.dumps(plan["deps"]),
+            ])
