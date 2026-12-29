@@ -344,6 +344,17 @@ def _split_clauses_b(prompt: str) -> tuple[list[str], int]:
     return [c for c in clauses if c], ambiguous_connectors
 
 
+_DEPS_EXTRA_DOMAINS: dict[str, re.Pattern[str]] = {
+    "list": re.compile(r"\b(?:characters?|cast)\b", re.IGNORECASE),
+    "explain": re.compile(r"\b(?:moral|theme|subject\s+line|quiz\s+question|decide\s+whether)\b", re.IGNORECASE),
+}
+
+_DEPENDENT_REFINEMENT_RE = re.compile(
+    r"\bmake\s+(?:it|the\s+(?:function|story|poem|haiku|email|summary|code))\s+(?:recursive|iterative|faster|shorter|longer|async|simpler|cleaner|thread[- ]safe)\b",
+    re.IGNORECASE,
+)
+
+
 def _score_lexicon(text: str) -> tuple[Optional[str], bool]:
     """Return (winning_domain, tied_or_empty)."""
     scores: dict[str, int] = {}
@@ -351,6 +362,11 @@ def _score_lexicon(text: str) -> tuple[Optional[str], bool]:
         hits = len(pat.findall(text))
         if hits > 0:
             scores[dom] = hits
+    if _flag_on("ROUGE_PLAN_DAG_DEPS"):
+        for dom, pat in _DEPS_EXTRA_DOMAINS.items():
+            hits = len(pat.findall(text))
+            if hits > 0:
+                scores[dom] = scores.get(dom, 0) + hits
     if not scores:
         return None, True
     # Special priority: explicit "translate" wins over "list", "maths" wins when solve_arithmetic hits
@@ -361,6 +377,11 @@ def _score_lexicon(text: str) -> tuple[Optional[str], bool]:
     winners = [d for d, s in scores.items() if s == max_score]
     if len(winners) == 1:
         return winners[0], False
+    # When ROUGE_PLAN_DAG_DEPS=1 break domain ties cleanly for known priority order
+    if _flag_on("ROUGE_PLAN_DAG_DEPS"):
+        for pref in ("code", "maths", "translate", "list", "creative", "explain"):
+            if pref in winners:
+                return pref, False
     # Tie-breaker within lexicon: code > maths > translate > creative > list > explain
     # Only if truly tied without obvious winner, signal tie so embedder can break it
     return None, True
@@ -437,6 +458,22 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
             deps.append([idx, idx - 1])
             continue
 
+        # 6. Under ROUGE_PLAN_DAG_DEPS=1, link bare "characters"/"cast"/"moral" to earlier story
+        #    and bare "theme" to earlier poem/story/essay
+        if _flag_on("ROUGE_PLAN_DAG_DEPS"):
+            if re.search(r"\b(?:characters?|cast|moral)\b", cur_low) and any(
+                re.search(r"\bstory\b", e, re.IGNORECASE) for e in earlier
+            ):
+                story_i = next(i for i, e in enumerate(earlier) if re.search(r"\bstory\b", e, re.IGNORECASE))
+                deps.append([idx, story_i])
+                continue
+            if re.search(r"\btheme\b", cur_low) and any(
+                re.search(r"\b(?:poem|story|essay)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                src_i = next(i for i, e in enumerate(earlier) if re.search(r"\b(?:poem|story|essay)\b", e, re.IGNORECASE))
+                deps.append([idx, src_i])
+                continue
+
     if deps:
         return deps, "dependent_clause"
 
@@ -459,24 +496,91 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
 def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
     """Return (difficulty, route, optional_max_tokens)."""
     low = text.lower()
+    slim = _flag_on("ROUGE_PLAN_SLIM")
     if domain == "maths":
         if solve_arithmetic(text) is not None:
             return "easy", "PYTHON", 64
-        return "easy", "INT4", 120
+        return "easy", "INT4", 96 if slim else 120
     if domain == "code":
-        return "hard", "INT8", 400
+        if slim and "regex" in low:
+            return "hard", "INT8", 64
+        return "hard", "INT8", 320 if slim else 400
     if domain == "creative":
-        if re.search(r"\b(?:poem|haiku|limerick|song)\b", low):
-            return "hard", "INT8", 200
+        if re.search(r"\b(?:haiku|limerick)\b", low):
+            return "hard", "INT8", 80 if slim else 200
+        if re.search(r"\b(?:poem|song)\b", low):
+            return "hard", "INT8", 160 if slim else 200
         if "story" in low:
-            return "hard", "INT8", 400
+            return "hard", "INT8", 280 if slim else 400
         # email or other light creative
-        return "easy", "INT4", 220
+        return "easy", "INT4", 160 if slim else 220
     if domain == "list":
-        return "easy", "INT4", 120
-    if domain in ("explain", "summary", "translate"):
-        return "easy", "INT4", 150
-    return "easy", "INT4", 150
+        return "easy", "INT4", 96 if slim else 120
+    if domain == "translate":
+        if _flag_on("ROUGE_PLAN_DAG_DEPS"):
+            return "hard", "INT8", 80 if slim else 150
+        return "easy", "INT4", 80 if slim else 150
+    if domain in ("explain", "summary"):
+        if slim and re.search(r"\b(?:one[\s-]+line|subject\s+line|quiz\s+question|moral)\b", low):
+            return "easy", "INT4", 64
+        return "easy", "INT4", 120 if slim else 150
+    return "easy", "INT4", 120 if slim else 150
+
+
+def topo_order(n_clauses: int, deps: list[list[int]]) -> list[int]:
+    """Return a deterministic topological order of clause indices [0..n-1]."""
+    prereqs: dict[int, set[int]] = {i: set() for i in range(n_clauses)}
+    for pair in deps or []:
+        if len(pair) == 2:
+            later, earlier = int(pair[0]), int(pair[1])
+            if 0 <= later < n_clauses and 0 <= earlier < n_clauses and later != earlier:
+                prereqs[later].add(earlier)
+    order: list[int] = []
+    remaining = set(range(n_clauses))
+    while remaining:
+        ready = sorted(i for i in remaining if not (prereqs[i] & remaining))
+        if not ready:
+            # Cycle fallback: preserve original index order
+            order.extend(sorted(remaining))
+            break
+        nxt = ready[0]
+        order.append(nxt)
+        remaining.remove(nxt)
+    return order
+
+
+def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
+    """Compact zero-fluff system prompt for ROUGE_PLAN_SLIM=1."""
+    low = (clause_text or "").lower()
+    if clause_type == "code":
+        if "regex" in low:
+            return "Return only the regex pattern on one line. No backticks, no explanation, no extra text."
+        if "sql" in low:
+            return "Return only the SQL query in one fenced block. No comments or explanation."
+        if "bash" in low or "shell" in low:
+            return "Return only the shell command in one fenced block. No comments or explanation."
+        return "Return only concise code in one fenced block. No docstrings, no comments, no example usage, no explanation."
+    if clause_type == "translate":
+        return "Translate accurately into the requested language. Output only the translation with no source-language words left untranslated."
+    if clause_type == "creative":
+        if "story" in low:
+            return "Write a short, complete story (110-160 words) with named human characters and a clear ending. No title or intro."
+        if "haiku" in low:
+            return "Write only a 3-line haiku (5-7-5 syllables). No title or explanation."
+        if "limerick" in low:
+            return "Write only a 5-line limerick. No title or explanation."
+        if "email" in low:
+            return "Write only the short email body. No preamble or commentary."
+        return "Produce only the requested creative piece. No title or commentary."
+    if clause_type == "list":
+        if re.search(r"\bcharacters?\b", low):
+            return "List every named character mentioned in the context, one per line. Include all named people; do not list places or objects."
+        return "Return only the requested items, one per line. No intro or outro."
+    if re.search(r"\b(?:moral|quiz\s+question|subject\s+line)\b", low):
+        return "Answer in exactly one concise line based strictly on the context. No intro or quotes commentary."
+    if re.search(r"\bsummari[sz]e\b", low) and not re.search(r"\bsentences?\b|\bwords?\b|\blines?\b", low):
+        return "Summarize concisely in 2 short sentences. No preamble or extra commentary."
+    return "Answer directly in the exact requested sentence count, separating sentences with periods. No preamble or extra commentary."
 
 
 _WORD_NUMS = {
@@ -581,11 +685,14 @@ def constraint_hint(text: str, *, stronger: bool = False) -> str:
             )
         elif kind == "list_items":
             unit = "item" if n == 1 else "items"
-            hints.append(
-                f"IMPORTANT: Provide EXACTLY {n} numbered {unit} — no more, no fewer."
-                if stronger
-                else f"Provide exactly {n} {unit}."
-            )
+            if _flag_on("ROUGE_PLAN_SLIM") and not stronger:
+                hints.append(f"List exactly {n} {unit}, one per line.")
+            else:
+                hints.append(
+                    f"IMPORTANT: Provide EXACTLY {n} numbered {unit} — no more, no fewer."
+                    if stronger
+                    else f"Provide exactly {n} {unit}."
+                )
         elif kind == "max_words":
             hints.append(
                 f"IMPORTANT: Do NOT exceed {n} words."
@@ -674,7 +781,16 @@ def check_leaf_output(clause_text: str, output: str, clause_type: str = "") -> t
                 ln for ln in non_code.splitlines()
                 if re.match(r"^\s*(?:\d+[.)]|[-*•])\s+\S+", ln)
             ]
-            count = len(bullets)
+            if bullets:
+                count = len(bullets)
+            elif _flag_on("ROUGE_PLAN_SLIM"):
+                non_empty = [ln.strip() for ln in non_code.splitlines() if ln.strip()]
+                if len(non_empty) == 1 and "," in non_empty[0]:
+                    count = len([p for p in non_empty[0].split(",") if p.strip()])
+                else:
+                    count = len(non_empty)
+            else:
+                count = len(bullets)
             if count != n:
                 return False, f"list_items={count}!=expected({n})"
         elif kind == "max_words":
@@ -795,7 +911,47 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
 
     # Check explicit dependencies / overlapping / illustrative patterns
     deps, dep_reason = _find_deps(clauses_text, domains)
+    deps_dag_on = _flag_on("ROUGE_PLAN_DAG_DEPS")
     if dep_reason is not None:
+        if deps_dag_on and dep_reason == "dependent_clause" and deps:
+            # Do NOT split in-place code/artifact refinements ("make the function recursive")
+            if any(_DEPENDENT_REFINEMENT_RE.search(c) for c in clauses_text):
+                return RulePlan(
+                    decision="single",
+                    clauses=clause_plans,
+                    deps=deps,
+                    confidence=round(confidence, 4),
+                    reason="dependent_refinement",
+                )
+            # Keep every dependent clause cleanly linked to its real producer (e.g. story -> characters, story -> moral)
+            if any(re.search(r"\bstory\b", c, re.IGNORECASE) for c in clauses_text):
+                story_idx = next(i for i, c in enumerate(clauses_text) if re.search(r"\bstory\b", c, re.IGNORECASE))
+                normalized_deps: list[list[int]] = []
+                for later, earlier in deps:
+                    if later > story_idx and re.search(r"\b(?:moral|characters?|cast)\b", clauses_text[later], re.IGNORECASE):
+                        normalized_deps.append([later, story_idx])
+                    else:
+                        normalized_deps.append([later, earlier])
+                deps = normalized_deps
+            # Check no clause is untyped when splitting a dependent DAG
+            if all(d != "other" for d in domains):
+                # Refine short dependent instructions with explicit antecedent clarity
+                for later, earlier in deps:
+                    cp_l = clause_plans[later]
+                    low_l = cp_l["text"].lower()
+                    if "leaf_text" not in cp_l and re.search(r"\b(?:moral|characters?|cast)\b", low_l):
+                        cp_l["leaf_text"] = f"{cp_l['text'].strip()} (from the story above)"
+                    elif "leaf_text" not in cp_l and re.search(r"\bsubject\s+line\b", low_l):
+                        cp_l["leaf_text"] = "Write one concise email subject line for the email above."
+                    elif "leaf_text" not in cp_l and re.search(r"\bquiz\s+question\b", low_l):
+                        cp_l["leaf_text"] = "Write one concise quiz question based on the summary above."
+                return RulePlan(
+                    decision="split",
+                    clauses=clause_plans,
+                    deps=deps,
+                    confidence=round(max(confidence, 0.7), 4),
+                    reason="dependent_dag",
+                )
         return RulePlan(
             decision="single",
             clauses=clause_plans,
@@ -966,6 +1122,8 @@ def _cleanup_leaf(clause: ClausePlan, raw_output: str, heading: str) -> str:
                 if marker not in cleaned:
                     cleaned = f"{marker}\n\n{cleaned}"
             elif "```" not in cleaned:
+                if cleaned.startswith("`") and cleaned.endswith("`") and "\n" not in cleaned:
+                    cleaned = cleaned.strip("`").strip()
                 lang = _detect_code_lang(clause.get("leaf_text") or clause["text"])
                 cleaned = f"```{lang}\n{cleaned}\n```"
         elif "```" not in cleaned:
@@ -979,7 +1137,8 @@ def render_join(plan: RulePlan, leaf_outputs: list[str]) -> str:
     """Deterministically join leaf outputs using Template B (idempotent, no LLM)."""
     clauses = plan["clauses"]
     n = len(clauses)
-    sections = [f"Here are the answers to your {n} requests."]
+    slim = _flag_on("ROUGE_PLAN_SLIM")
+    sections = [] if slim else [f"Here are the answers to your {n} requests."]
     for idx, clause in enumerate(clauses, start=1):
         raw = leaf_outputs[idx - 1] if idx - 1 < len(leaf_outputs) else ""
         label = _TYPE_LABELS.get(clause["type"], "Other")

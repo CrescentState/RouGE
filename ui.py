@@ -93,6 +93,10 @@ def build_rule_plan_mermaid_chart(result: object) -> str:
         "graph TD",
         f'{root_id}["Rule Plan ({variant}):<br>{root_text}"]',
     ]
+    dep_map = {
+        child.node_id: list(getattr(child, "dependencies", []) or [])
+        for child in (getattr(tree, "children", []) or [])
+    }
     for task in result.task_results:
         task_id = _mermaid_id(task.node_id)
         engine_label = str(task.engine or "unknown")
@@ -104,6 +108,8 @@ def build_rule_plan_mermaid_chart(result: object) -> str:
             f'{task_id}["{node_label} | {engine_label}<br>{clause_text}"]'
         )
         graph_lines.append(f"{root_id} --> {task_id}")
+        for dep in dep_map.get(task.node_id, []):
+            graph_lines.append(f"{_mermaid_id(dep)} -. context .-> {task_id}")
     return "\n".join(graph_lines)
 
 

@@ -809,35 +809,77 @@ def _rule_plan_hook(
     plan = mod.rules_plan(clean_prompt, classification)
     if not plan or plan.get("decision") != "split":
         return None
-    tasks, py_leaves, retries, retry_tok, failed_cls = [], 0, 0, 0, []
+    clauses = plan["clauses"]
+    deps = plan.get("deps") or []
+    deps_on = _switch("ROUGE_PLAN_DAG_DEPS", default_on=False)
+    slim_on = _switch("ROUGE_PLAN_SLIM", default_on=False)
     leaf_stop, checks_on = _switch("ROUGE_FIX_LEAF_STOP", default_on=False), _switch("ROUGE_PLAN_CHECKS", default_on=False)
-    for i, c in enumerate(plan["clauses"]):
+    order = mod.topo_order(len(clauses), deps) if deps_on and hasattr(mod, "topo_order") else list(range(len(clauses)))
+    prereqs: dict[int, list[int]] = {i: [] for i in range(len(clauses))}
+    for pair in deps:
+        if len(pair) == 2 and 0 <= pair[0] < len(clauses) and 0 <= pair[1] < len(clauses):
+            prereqs[int(pair[0])].append(int(pair[1]))
+    results_by_idx: dict[int, TaskResult] = {}
+    py_leaves, retries, retry_tok, failed_cls = 0, 0, 0, []
+    for i in order:
+        c = clauses[i]
         route, txt, ltxt = c["route"], c["text"], c.get("leaf_text") or c["text"]
         ans = mod.solve_arithmetic(txt) if route == "PYTHON" else None
         if route == "PYTHON" and ans is not None:
             py_leaves += 1
-            tasks.append(TaskResult(f"rp_{i}", txt, ans, "python", engine="PYTHON"))
+            results_by_idx[i] = TaskResult(f"rp_{i}", txt, ans, "python", engine="PYTHON")
             continue
         eng = "INT4" if route == "INT4" else "INT8"
-        mt = LEAF_STOP_TOKEN_CAPS.get(c["type"], LEAF_STOP_DEFAULT_MAX_TOKENS) if leaf_stop else c.get("max_tokens", LEAF_MAX_TOKENS)
+        if slim_on:
+            mt = c.get("max_tokens", LEAF_MAX_TOKENS)
+            sp = mod.slim_leaf_system_prompt(c["type"], ltxt) if hasattr(mod, "slim_leaf_system_prompt") else LEAF_SYSTEM_PROMPT
+        else:
+            mt = LEAF_STOP_TOKEN_CAPS.get(c["type"], LEAF_STOP_DEFAULT_MAX_TOKENS) if leaf_stop else c.get("max_tokens", LEAF_MAX_TOKENS)
+            sp = LEAF_SYSTEM_PROMPT
         hint = mod.constraint_hint(txt) if checks_on and hasattr(mod, "constraint_hint") else ""
-        prompt_sent = f"{ltxt}\n{hint}" if hint else ltxt
-        gen = (generate_int4 if eng == "INT4" else generate_int8)(prompt_sent, request_id=f"{run_id}:rp_{i}", system_prompt=LEAF_SYSTEM_PROMPT, max_tokens=mt, purpose="leaf")
-        if checks_on and hasattr(mod, "check_leaf_output") and not mod.check_leaf_output(txt, gen.response, c["type"])[0]:
-            retries, retry_tok = retries + 1, retry_tok + gen.generated_tokens
-            sh = mod.constraint_hint(txt, stronger=True) if eng == "INT8" else hint
-            rprompt = f"{ltxt}\n{sh}" if sh else ltxt
-            eng, gen = "INT8", generate_int8(rprompt, request_id=f"{run_id}:rp_{i}:retry", system_prompt=LEAF_SYSTEM_PROMPT, max_tokens=mt, purpose="leaf")
-            if not mod.check_leaf_output(txt, gen.response, c["type"])[0]:
+        ctx_parts = [results_by_idx[p].response.strip() for p in prereqs[i] if p in results_by_idx and results_by_idx[p].response.strip()]
+        core_prompt = f"Context:\n" + "\n\n".join(ctx_parts) + f"\n\nTask: {ltxt}" if ctx_parts and deps_on else ltxt
+        prompt_sent = f"{core_prompt}\n{hint}" if hint else core_prompt
+        gen = (generate_int4 if eng == "INT4" else generate_int8)(prompt_sent, request_id=f"{run_id}:rp_{i}", system_prompt=sp, max_tokens=mt, purpose="leaf")
+        if checks_on and hasattr(mod, "check_leaf_output"):
+            ok, fail_reason = mod.check_leaf_output(txt, gen.response, c["type"])
+            should_retry = (not ok) and (
+                (not slim_on)
+                or fail_reason in {"empty_output", "meta_text", "no_valid_code"}
+                or fail_reason.startswith("list_items=")
+            )
+            if should_retry:
+                retries, retry_tok = retries + 1, retry_tok + gen.generated_tokens
+                sh = mod.constraint_hint(txt, stronger=True) if eng == "INT8" else hint
+                rprompt = f"{core_prompt}\n{sh}" if sh else core_prompt
+                eng, gen = "INT8", generate_int8(rprompt, request_id=f"{run_id}:rp_{i}:retry", system_prompt=sp, max_tokens=mt, purpose="leaf")
+                if not mod.check_leaf_output(txt, gen.response, c["type"])[0]:
+                    c["check_failed"] = True
+                    failed_cls.append(f"rp_{i}")
+            elif not ok:
                 c["check_failed"] = True
                 failed_cls.append(f"rp_{i}")
-        tasks.append(_task_from_generation(node_id=f"rp_{i}", instruction=txt, resolved_via="leaf", generation=gen, engine=eng))
+        results_by_idx[i] = _task_from_generation(node_id=f"rp_{i}", instruction=txt, resolved_via="leaf", generation=gen, engine=eng)
+    tasks = [results_by_idx[i] for i in range(len(clauses))]
     if _switch("ROUGE_JOIN_TEMPLATE", default_on=False):
         final_answer, final_gen, join_mode = mod.render_join(plan, [t.response for t in tasks]), None, "template"
     else:
         final_gen, _ = _synthesize(clean_prompt, tasks, run_id)
         final_answer, join_mode = final_gen.response, "model"
-    tree = DecompNode("root", clean_prompt, classification.aggregate_label, sum(c.token_count for c in classification.clauses), 0, resolved_via="rule_plan")
+    children = [
+        DecompNode(
+            node_id=f"rp_{i}",
+            text=clauses[i]["text"],
+            intent_type=clauses[i]["type"],
+            token_length=len(clauses[i]["text"].split()),
+            depth=1,
+            task_type=clauses[i]["type"],
+            dependencies=[f"rp_{p}" for p in prereqs[i]] if deps_on else [],
+            resolved_via="python" if tasks[i].engine == "PYTHON" else "leaf",
+        )
+        for i in range(len(clauses))
+    ] if deps_on else []
+    tree = DecompNode("root", clean_prompt, classification.aggregate_label, sum(c.token_count for c in classification.clauses), 0, children=children, resolved_via="rule_plan")
     return PipelineResult(run_id, classification, tree, tasks, final_answer, [classify_note], 0, final_gen, f"rule_plan:{plan['reason']}", variant, plan["confidence"], plan["reason"], join_mode, py_leaves, retries, retry_tok, failed_cls)
 
 
@@ -1261,7 +1303,7 @@ def _direct_answer(
             intent_type=classification.aggregate_label,
             token_length=token_length,
             depth=0,
-            resolved_via="leaf",
+            resolved_via=resolved_via if _switch("ROUGE_PLAN_DAG_DEPS", default_on=False) else "leaf",
         ),
         task_results=[task],
         final_answer=generation.response,
@@ -1710,6 +1752,14 @@ def run_pipeline(
                     c.payload for c in classification.clauses if c.payload
                 )
                 single_prompt = _payload_single_prompt(root_text, payload_text)
+                payload_max_tok = PAYLOAD_SINGLE_MAX_TOKENS
+                if _switch("ROUGE_PLAN_SLIM", default_on=False):
+                    single_prompt += (
+                        "\n\nFormatting: State the exact status counts, severity counts, and most frequent "
+                        "error message once (do not repeat them or add a second analysis section), then write "
+                        "a concise 2-sentence incident summary."
+                    )
+                    payload_max_tok = 180
                 return _direct_answer(
                     run_id=run_id,
                     clean_prompt=single_prompt,
@@ -1723,7 +1773,7 @@ def run_pipeline(
                         f"15+5 sliced payload ({gate_reason})."
                     ),
                     classify_note=classify_note,
-                    max_tokens=PAYLOAD_SINGLE_MAX_TOKENS,
+                    max_tokens=payload_max_tok,
                     system_prompt=DIRECT_SYSTEM_PROMPT,
                     gate_reason=gate_reason,
                 )
@@ -1763,6 +1813,7 @@ def run_pipeline(
             classify_note=classify_note,
             max_tokens=BREAKEVEN_MAX_TOKENS,
             system_prompt=direct_system_prompt,
+            gate_reason="breakeven_direct" if _switch("ROUGE_PLAN_DAG_DEPS", default_on=False) else None,
         )
 
     warnings: list[str] = []

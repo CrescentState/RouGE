@@ -1,0 +1,124 @@
+"""Tests for test_reset DAG dependency execution, slim prompts, and UI edges."""
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+from types import SimpleNamespace
+
+from classifier import ClassificationResult, Clause
+from DAG.decompose import GenerationResult
+from DAG import rule_plan_b as rpb
+import pipeline
+
+
+def test_topo_order_and_cycle_safe() -> None:
+    assert rpb.topo_order(3, [[2, 0], [1, 0]]) == [0, 1, 2]
+    assert rpb.topo_order(3, [[0, 2], [2, 1]]) == [1, 2, 0]
+    assert sorted(rpb.topo_order(2, [[0, 1], [1, 0]])) == [0, 1]
+
+
+def test_dependent_dag_plans_and_refinement_guard(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+
+    demo = rpb.rules_plan("create a short story and list out the characters. Also, a one line moral")
+    assert demo is not None and demo["decision"] == "split" and demo["reason"] == "dependent_dag"
+    assert demo["deps"] == [[1, 0], [2, 0]]
+    assert [c["route"] for c in demo["clauses"]] == ["INT8", "INT4", "INT4"]
+
+    mp09 = rpb.rules_plan(
+        "Can you help me with an assignment by creating a story about a family of 4 members "
+        "and then list the characters in it. Also, a one line moral of the story generated."
+    )
+    assert mp09 is not None and mp09["decision"] == "split" and mp09["reason"] == "dependent_dag"
+    assert mp09["deps"] == [[1, 0], [2, 0]]
+
+    mp10 = rpb.rules_plan("Write a haiku about winter and then translate it into Spanish.")
+    assert mp10 is not None and mp10["decision"] == "split" and mp10["reason"] == "dependent_dag"
+    assert mp10["deps"] == [[1, 0]]
+    assert [c["route"] for c in mp10["clauses"]] == ["INT8", "INT8"]
+
+    mp14 = rpb.rules_plan("Summarise the water cycle and then write a one-line quiz question.")
+    assert mp14 is not None and mp14["decision"] == "split" and mp14["reason"] == "dependent_dag"
+    assert mp14["deps"] == [[1, 0]]
+    assert [c["route"] for c in mp14["clauses"]] == ["INT4", "INT4"]
+
+    mp22 = rpb.rules_plan("Write a function to compute factorial. Also, make the function recursive.")
+    assert mp22 is not None and mp22["decision"] == "single" and mp22["reason"] == "dependent_refinement"
+
+
+def test_slim_list_check_and_regex_budget(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+    ok_lines, _ = rpb.check_leaf_output("List five fruits", "Apple\nBanana\nCherry\nGrape\nOrange", "list")
+    assert ok_lines
+    ok_csv, _ = rpb.check_leaf_output("List five fruits", "apple, banana, cherry, grape, orange", "list")
+    assert ok_csv
+    bad, _ = rpb.check_leaf_output("List five fruits", "Apple\nBanana\nCherry", "list")
+    assert not bad
+
+    plan = rpb.rules_plan("Explain what DNS is in one sentence, and write a regex that matches an email address.")
+    assert plan is not None and plan["decision"] == "split"
+    assert plan["clauses"][1]["max_tokens"] == 64
+    assert "Here are the answers" not in rpb.render_join(plan, ["DNS translates names.", "^a@b.c$"])
+
+
+def test_hook_executes_deps_in_order_and_ui_draws_dep_edge(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_RULES", "1")
+    monkeypatch.setenv("ROUGE_PLAN_VARIANT", "b")
+    monkeypatch.setenv("ROUGE_JOIN_TEMPLATE", "1")
+    monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+    monkeypatch.setenv("ROUGE_PLAN_CHECKS", "1")
+
+    seen_calls: list[tuple[str, str, str]] = []
+
+    def fake_gen(engine: str):
+        def _inner(prompt: str, request_id: str, system_prompt: str, max_tokens: int, purpose: str):
+            seen_calls.append((engine, request_id, prompt))
+            if request_id.endswith(":rp_0"):
+                txt = "Snow falls softly now,\nCold wind whispers through pines,\nSilent winter sleeps."
+            else:
+                txt = "La nieve cae suave,\nEl viento frio susurra,\nDuerme el invierno."
+            return GenerationResult(
+                response=txt,
+                input_tokens=20,
+                generated_tokens=15,
+                max_tokens_used=max_tokens,
+            )
+        return _inner
+
+    monkeypatch.setattr(pipeline, "generate_int8", fake_gen("INT8"))
+    monkeypatch.setattr(pipeline, "generate_int4", fake_gen("INT4"))
+
+    cls = ClassificationResult(
+        prompt_id="t1",
+        clauses=[
+            Clause(id=1, text="Write a haiku about winter", token_count=6, task_type="creative_writing", confidence=0.8, margin=0.2, base_entropy="low"),
+            Clause(id=2, text="translate it into Spanish", token_count=5, task_type="unknown", confidence=0.4, margin=0.05, base_entropy="high"),
+        ],
+        aggregate_label="mixed_intent",
+        segmentation_method="sentence_split_conjunction",
+    )
+    res = pipeline._rule_plan_hook("t1", "Write a haiku about winter and then translate it into Spanish.", cls, "ok")
+    assert res is not None
+    assert len(seen_calls) == 2
+    assert "Snow falls softly now" in seen_calls[1][2]  # downstream leaf received upstream output
+    assert res.tree.children[1].dependencies == ["rp_0"]
+
+    fake_st = types.ModuleType("streamlit")
+    fake_st.set_page_config = lambda **_: None
+    fake_st.cache_resource = lambda **_: (lambda fn: fn)
+    for name in ("title", "markdown", "divider", "caption", "subheader", "success", "dataframe", "code", "write"):
+        setattr(fake_st, name, lambda *a, **k: None)
+    fake_st.text_area = lambda *a, **k: ""
+    fake_st.toggle = lambda *a, **k: False
+    fake_st.button = lambda *a, **k: False
+    fake_st.session_state = {}
+    monkeypatch.setitem(sys.modules, "streamlit", fake_st)
+    import classifier
+    monkeypatch.setattr(classifier, "get_backend", lambda: "minilm")
+    sys.modules.pop("ui", None)
+    ui = importlib.import_module("ui")
+    chart = ui.build_rule_plan_mermaid_chart(res)
+    assert "node_rp_0 -. context .-> node_rp_1" in chart
