@@ -78,6 +78,35 @@ def build_mermaid_chart(
     return "\n".join(graph_lines)
 
 
+def _mermaid_label(text: str, limit: int = 40) -> str:
+    """Escape and truncate text for a Mermaid node label."""
+    return text.replace('"', "'").replace("\n", " ")[:limit]
+
+
+def build_rule_plan_mermaid_chart(result: object) -> str:
+    """Build a Mermaid DAG for rule-planner results from result.task_results."""
+    tree = result.tree
+    root_id = _mermaid_id(tree.node_id)
+    root_text = _mermaid_label(tree.text, 40)
+    variant = _mermaid_label(str(result.plan_variant), 20)
+    graph_lines = [
+        "graph TD",
+        f'{root_id}["Rule Plan ({variant}):<br>{root_text}"]',
+    ]
+    for task in result.task_results:
+        task_id = _mermaid_id(task.node_id)
+        engine_label = str(task.engine or "unknown")
+        if engine_label.upper() == "PYTHON":
+            engine_label = f"{engine_label} (no model call)"
+        clause_text = _mermaid_label(task.instruction, 40)
+        node_label = _mermaid_label(task.node_id, 40)
+        graph_lines.append(
+            f'{task_id}["{node_label} | {engine_label}<br>{clause_text}"]'
+        )
+        graph_lines.append(f"{root_id} --> {task_id}")
+    return "\n".join(graph_lines)
+
+
 def _format_metric(value: float | None, suffix: str, decimals: int = 2) -> str:
     if value is None:
         return "Unavailable"
@@ -260,7 +289,20 @@ def render_middleware_details(outcome: BenchmarkOutcome) -> None:
         )
 
     st.subheader("Phase 2: VRAM-Gated Decomposition")
-    st.markdown(f"```mermaid\n{build_mermaid_chart(result.tree)}\n```")
+    if result.plan_variant:
+        st.markdown(f"```mermaid\n{build_rule_plan_mermaid_chart(result)}\n```")
+        conf_text = (
+            f"{result.plan_confidence:.2f}"
+            if result.plan_confidence is not None
+            else "—"
+        )
+        st.caption(
+            f"plan_reason: {result.plan_reason or '—'} · "
+            f"plan_confidence: {conf_text} · "
+            f"join_mode: {result.join_mode or '—'}"
+        )
+    else:
+        st.markdown(f"```mermaid\n{build_mermaid_chart(result.tree)}\n```")
 
     st.subheader("Phase 3: Task Execution")
     tabs = st.tabs(
