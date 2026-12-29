@@ -14,7 +14,7 @@ import pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_SET_PATH = ROOT / "tests" / "plan_eval" / "plan_eval_set.json"
-EVAL_CSV_PATH = ROOT / "B_plan_eval_results.csv"
+EVAL_CSV_PATH = ROOT / "evaluation" / "plan_eval" / "B_plan_eval_results.csv"
 
 
 def _norm_clause(text: str) -> str:
@@ -160,6 +160,7 @@ def evaluate_plan_set(*, write_csv: bool = True) -> dict:
         ])
 
     if write_csv:
+        EVAL_CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
         with EVAL_CSV_PATH.open("w", newline="", encoding="utf-8") as cf:
             w = csv.writer(cf)
             w.writerow([
@@ -445,7 +446,8 @@ def test_v1_1_plan_eval_off_and_on_csv(monkeypatch) -> None:
     assert on_metrics["route_accuracy"] == 1.0
 
     # Save v1.1 eval CSV with flags ON
-    out_csv = ROOT / "B_plan_eval_results_v1_1.csv"
+    out_csv = ROOT / "evaluation" / "plan_eval" / "B_plan_eval_results_v1_1.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
     data = json.loads(EVAL_SET_PATH.read_text(encoding="utf-8"))
     log_40 = "\n".join(log_lines(40, seed=7))
     with out_csv.open("w", newline="", encoding="utf-8") as cf:
