@@ -11,6 +11,7 @@ import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from classifier import (
     ClassificationResult,
@@ -27,6 +28,7 @@ from DAG.decompose import (
     DecompNode,
     FALLBACK_MAX_TOKENS,
     FALLBACK_SYSTEM_PROMPT,
+    FALLBACK_SYSTEM_PROMPT_CLEAN,
     get_fallback_system_prompt,
     MIXED_MAX_CHILDREN,
     PARSE_OVERHEAD_TOKENS,
@@ -146,6 +148,11 @@ LEAF_STOP_DEFAULT_MAX_TOKENS = 256
 LEAF_STOP_FALLBACK_MAX_TOKENS = 512
 LEAF_STOP_NGRAM_SIZE = 8
 LEAF_STOP_NGRAM_MIN_REPEATS = 3
+
+# Single-call cap used when ROUGE_FIX_PAYLOAD_SINGLE=1 handles shared_payload.
+PAYLOAD_SINGLE_MAX_TOKENS = 300
+PAYLOAD_SINGLE_HEAD_LINES = 15
+PAYLOAD_SINGLE_TAIL_LINES = 5
 
 # Safety cap on chunk-and-reduce fan-out for a single oversized task.
 MAX_REDUCTION_CHUNKS = 16
@@ -367,6 +374,212 @@ def _leaf_hit_cap(generation: GenerationResult) -> bool:
         generation.max_tokens_used > 0
         and generation.generated_tokens >= generation.max_tokens_used
     )
+
+
+# --------------------------------------------------------------------------- #
+# v4.1 helpers (all behind default-OFF flags)
+# --------------------------------------------------------------------------- #
+
+_MATH_PCT_RE = re.compile(
+    r"\b(?:calculate|compute|what\s+is|find)\s+"
+    r"([+-]?\d[\d,]*(?:\.\d+)?)\s*%\s+of\s+"
+    r"([+-]?\d[\d,]*(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_MATH_SUB_FROM_RE = re.compile(
+    r"\bsubtract\s+([+-]?\d[\d,]*(?:\.\d+)?)\s+from\s+([+-]?\d[\d,]*(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_MATH_VERB_PAIR_RE = re.compile(
+    r"\b(add|subtract|multiply|divide)\s+"
+    r"([+-]?\d[\d,]*(?:\.\d+)?)\s+(?:and|by|\+|-|\*|/)\s+"
+    r"([+-]?\d[\d,]*(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_MATH_SUM_LIST_RE = re.compile(
+    r"\bsum\s+of\s+("
+    r"[+-]?\d[\d,]*(?:\.\d+)?"
+    r"(?:\s*(?:,|\band\b)\s*[+-]?\d[\d,]*(?:\.\d+)?)+"
+    r")\b",
+    re.IGNORECASE,
+)
+_MATH_BIN_EXPR_RE = re.compile(
+    r"\b(?:calculate|compute|what\s+is|evaluate)\s+"
+    r"([+-]?\d[\d,]*(?:\.\d+)?)\s*([+\-*/])\s*([+-]?\d[\d,]*(?:\.\d+)?)"
+    r"(?!\s*[+\-*/]\s*\d)",
+    re.IGNORECASE,
+)
+
+
+def _to_decimal(raw: str) -> Decimal | None:
+    try:
+        return Decimal(raw.replace(",", "").strip())
+    except InvalidOperation:
+        return None
+
+
+def _fmt_math_value(value: Decimal) -> str:
+    if value == value.to_integral_value():
+        return str(int(value))
+    rounded = value.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    text = format(rounded, "f").rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
+def _extract_math_facts(text: str) -> list[str]:
+    """Safely compute exact arithmetic results for unambiguous clauses (no eval)."""
+    if not text:
+        return []
+    results: list[str] = []
+    seen_spans: list[tuple[int, int]] = []
+
+    def _overlaps(span: tuple[int, int]) -> bool:
+        return any(not (span[1] <= s[0] or span[0] >= s[1]) for s in seen_spans)
+
+    def _record(span: tuple[int, int], value: Decimal | None) -> None:
+        if value is None:
+            return
+        seen_spans.append(span)
+        line = f"The exact result is {_fmt_math_value(value)}."
+        if line not in results:
+            results.append(line)
+
+    for m in _MATH_PCT_RE.finditer(text):
+        pct, base = _to_decimal(m.group(1)), _to_decimal(m.group(2))
+        if pct is not None and base is not None:
+            _record(m.span(), (pct / Decimal("100")) * base)
+
+    for m in _MATH_SUB_FROM_RE.finditer(text):
+        if _overlaps(m.span()):
+            continue
+        a, b = _to_decimal(m.group(1)), _to_decimal(m.group(2))
+        if a is not None and b is not None:
+            _record(m.span(), b - a)
+
+    for m in _MATH_SUM_LIST_RE.finditer(text):
+        if _overlaps(m.span()):
+            continue
+        raw_nums = re.findall(r"[+-]?\d[\d,]*(?:\.\d+)?", m.group(1))
+        nums = [_to_decimal(n) for n in raw_nums]
+        if len(nums) >= 2 and all(n is not None for n in nums):
+            _record(m.span(), sum((n for n in nums if n is not None), Decimal("0")))
+
+    for m in _MATH_VERB_PAIR_RE.finditer(text):
+        if _overlaps(m.span()):
+            continue
+        verb = m.group(1).lower()
+        a, b = _to_decimal(m.group(2)), _to_decimal(m.group(3))
+        if a is None or b is None:
+            continue
+        if verb == "add":
+            _record(m.span(), a + b)
+        elif verb == "subtract":
+            _record(m.span(), a - b)
+        elif verb == "multiply":
+            _record(m.span(), a * b)
+        elif verb == "divide" and b != 0:
+            _record(m.span(), a / b)
+
+    for m in _MATH_BIN_EXPR_RE.finditer(text):
+        if _overlaps(m.span()):
+            continue
+        a, op, b = _to_decimal(m.group(1)), m.group(2), _to_decimal(m.group(3))
+        if a is None or b is None:
+            continue
+        if op == "+":
+            _record(m.span(), a + b)
+        elif op == "-":
+            _record(m.span(), a - b)
+        elif op == "*":
+            _record(m.span(), a * b)
+        elif op == "/" and b != 0:
+            _record(m.span(), a / b)
+
+    return results
+
+
+_ERR_FATAL_LINE_RE = re.compile(r"\b(?:ERROR|FATAL)\b", re.IGNORECASE)
+_MSG_QUOTED_RE = re.compile(r'\bmsg="([^"]+)"')
+
+
+def _payload_single_facts(payload: str) -> str:
+    """Build exact facts block for ROUGE_FIX_PAYLOAD_SINGLE (v4.1 addendum).
+
+    Contains:
+      (a) most frequent error message among ERROR/FATAL lines (exact string,
+          ties broken by first occurrence) and its count,
+      (b) HTTP status codes as "<code>: <count>" lines sorted by count desc,
+      (c) severity counts as "<LEVEL>: <count>" lines sorted by count desc.
+    """
+    if not payload or not payload.strip():
+        return ""
+    lines = payload.splitlines()
+    severities = Counter(match.upper() for match in _SEVERITY.findall(payload))
+    statuses = Counter(_HTTP_STATUS.findall(payload))
+    err_counts: Counter[str] = Counter()
+    err_first_idx: dict[str, int] = {}
+    for idx, line in enumerate(lines):
+        if _ERR_FATAL_LINE_RE.search(line):
+            for msg in _MSG_QUOTED_RE.findall(line):
+                err_counts[msg] += 1
+                if msg not in err_first_idx:
+                    err_first_idx[msg] = idx
+
+    if not severities and not statuses and not err_counts:
+        return ""
+
+    out = ["Exact facts computed from the log (copy these values exactly):"]
+    if err_counts:
+        top_msg = min(
+            err_counts.keys(),
+            key=lambda m: (-err_counts[m], err_first_idx[m]),
+        )
+        out.append(f'Most frequent error message: "{top_msg}" ({err_counts[top_msg]})')
+    if statuses:
+        out.append("HTTP status codes:")
+        for code, count in sorted(statuses.items(), key=lambda kv: (-kv[1], kv[0])):
+            out.append(f"{code}: {count}")
+    if severities:
+        out.append("Severity counts:")
+        for level, count in sorted(severities.items(), key=lambda kv: (-kv[1], kv[0])):
+            out.append(f"{level}: {count}")
+    return "\n".join(out)
+
+
+def _payload_single_prompt(
+    instructions: str,
+    payload: str,
+    head_lines: int = PAYLOAD_SINGLE_HEAD_LINES,
+    tail_lines: int = PAYLOAD_SINGLE_TAIL_LINES,
+) -> str:
+    """Assemble the single-call prompt for ROUGE_FIX_PAYLOAD_SINGLE (no full raw log)."""
+    lines = payload.splitlines()
+    if len(lines) > head_lines + tail_lines:
+        omitted = len(lines) - (head_lines + tail_lines)
+        sampled = (
+            "\n".join(lines[:head_lines])
+            + f"\n... ({omitted} lines omitted) ...\n"
+            + "\n".join(lines[-tail_lines:])
+        )
+    else:
+        sampled = "\n".join(lines)
+    facts_block = _payload_single_facts(payload)
+    parts: list[str] = []
+    if facts_block:
+        parts.append(facts_block)
+    if instructions.strip():
+        parts.append(instructions.strip())
+    if sampled:
+        parts.append(sampled)
+    return "\n\n".join(parts)
+
+
+def _direct_router_system_prompt() -> str:
+    """Select plain (v4 DIRECT_SYSTEM_PROMPT) or clean (v3d FALLBACK_SYSTEM_PROMPT_CLEAN)."""
+    style = os.getenv("ROUGE_DIRECT_PROMPT_STYLE", "").strip().lower()
+    if style == "clean" or _switch("ROUGE_FIX_DIRECT_PROMPT_CLEAN", default_on=False):
+        return FALLBACK_SYSTEM_PROMPT_CLEAN
+    return DIRECT_SYSTEM_PROMPT
 
 
 def _node_needs_synthesis(node: DecompNode) -> bool:
@@ -683,6 +896,10 @@ def _leaf_prompt(
                     "(use these exact numbers, do not recount):\n"
                     + facts
                 )
+    if _switch("ROUGE_FIX_MATH_FACTS", default_on=False):
+        math_facts = _extract_math_facts(node.text)
+        if math_facts:
+            parts.append("\n".join(math_facts))
     if dependency_results:
         parts.append(
             "Results from earlier steps:\n"
@@ -962,9 +1179,14 @@ def _direct_answer(
     """Answer without decomposition using a single engine call."""
     run_generate = generate_int4 if engine == "INT4" else generate_int8
     effective_system_prompt = system_prompt or get_fallback_system_prompt()
+    request_prompt = clean_prompt
+    if _switch("ROUGE_FIX_MATH_FACTS", default_on=False):
+        math_facts = _extract_math_facts(clean_prompt)
+        if math_facts:
+            request_prompt = f"{clean_prompt}\n\n" + "\n".join(math_facts)
     try:
         generation = run_generate(
-            clean_prompt,
+            request_prompt,
             request_id=f"{run_id}:{purpose}",
             system_prompt=effective_system_prompt,
             max_tokens=max_tokens,
@@ -1330,7 +1552,11 @@ def run_pipeline(
     shape_router_on = _switch("ROUGE_FIX_SHAPE_ROUTER", default_on=False)
     direct_system_prompt = (
         system_prompt
-        or (DIRECT_SYSTEM_PROMPT if shape_router_on else get_fallback_system_prompt())
+        or (
+            _direct_router_system_prompt()
+            if shape_router_on
+            else get_fallback_system_prompt()
+        )
     )
     run_id = pipeline_id or uuid.uuid4().hex[:12]
 
@@ -1422,6 +1648,31 @@ def run_pipeline(
         )
         if not should_decompose:
             gate_reason = f"shape_router:{shape_rule}"
+            if (
+                shape_rule == "shared_payload"
+                and _switch("ROUGE_FIX_PAYLOAD_SINGLE", default_on=False)
+            ):
+                payload_text = classification.payload or "\n".join(
+                    c.payload for c in classification.clauses if c.payload
+                )
+                single_prompt = _payload_single_prompt(root_text, payload_text)
+                return _direct_answer(
+                    run_id=run_id,
+                    clean_prompt=single_prompt,
+                    classification=classification,
+                    token_length=root.token_length,
+                    engine="INT8",
+                    purpose="shape_router",
+                    resolved_via="shape_router",
+                    note=(
+                        "Prompt served directly by INT8 with exact facts and "
+                        f"15+5 sliced payload ({gate_reason})."
+                    ),
+                    classify_note=classify_note,
+                    max_tokens=PAYLOAD_SINGLE_MAX_TOKENS,
+                    system_prompt=DIRECT_SYSTEM_PROMPT,
+                    gate_reason=gate_reason,
+                )
             return _direct_answer(
                 run_id=run_id,
                 clean_prompt=clean_prompt,

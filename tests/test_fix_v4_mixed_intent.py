@@ -147,6 +147,8 @@ def test_shape_router_decisions() -> None:
 def test_shape_router_uses_direct_system_prompt_and_sets_gate_reason(monkeypatch) -> None:
     monkeypatch.setenv("ROUGE_FIX_SHAPE_ROUTER", "1")
     monkeypatch.delenv("ROUGE_FIX_DIRECT_PROMPT", raising=False)
+    monkeypatch.delenv("ROUGE_FIX_DIRECT_PROMPT_CLEAN", raising=False)
+    monkeypatch.delenv("ROUGE_DIRECT_PROMPT_STYLE", raising=False)
     fake_cls = _cls(
         [
             ("Create a story about a family of 4 members", "creative_writing"),
