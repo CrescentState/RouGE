@@ -493,10 +493,71 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
     return [], None
 
 
+def is_table_clause(text: str) -> bool:
+    """True when a clause requests a Markdown/structured table."""
+    return bool(re.search(r"\btable\b", text or "", re.IGNORECASE))
+
+
+def _has_table_dependent(clauses: list[ClausePlan], deps: list[list[int]], producer_idx: int) -> bool:
+    for pair in deps or []:
+        if len(pair) == 2 and int(pair[1]) == producer_idx and 0 <= int(pair[0]) < len(clauses):
+            if is_table_clause(clauses[int(pair[0])]["text"]):
+                return True
+    return False
+
+
+def _extract_example_attrs(text: str) -> str:
+    m = re.search(r"\bsuch\s+as\s+([^.;]+)", text or "", re.IGNORECASE)
+    if not m:
+        return ""
+    cleaned = re.sub(r",?\s*etc\.?$", "", m.group(1), flags=re.IGNORECASE).strip(" ,.")
+    return cleaned
+
+
+def downstream_requirements_hint(
+    clauses: list[ClausePlan], deps: list[list[int]], producer_idx: int
+) -> str:
+    """Tell a root producer leaf what concrete details downstream table/feature leaves need."""
+    dependents: list[str] = []
+    seen_idx: set[int] = set()
+    for pair in deps or []:
+        if len(pair) != 2:
+            continue
+        later, earlier = int(pair[0]), int(pair[1])
+        if earlier == producer_idx and later not in seen_idx and 0 <= later < len(clauses):
+            seen_idx.add(later)
+            dependents.append(clauses[later]["text"].strip())
+    if not dependents:
+        return ""
+    # Only inject the structural-detail constraint when a downstream leaf builds a table
+    # or extracts explicit attributes (simple list/moral/quiz DAGs stay compact).
+    table_deps = [d for d in dependents if is_table_clause(d)]
+    if not table_deps:
+        return ""
+    attrs = ""
+    for td in table_deps:
+        cand = _extract_example_attrs(td)
+        if cand:
+            attrs = cand
+            break
+    attr_clause = (
+        f"explicitly mentioning each character's {attrs}"
+        if attrs
+        else f"explicitly covering every detail needed for: {'; '.join(table_deps)}"
+    )
+    return (
+        f"Requirements: Keep the story concise (140-180 words) with a complete ending. "
+        f"Feature 3 distinct named characters (introduced together in the opening paragraph), "
+        f"{attr_clause}. Do NOT write any list, table, or moral after the story."
+    )
+
+
 def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
     """Return (difficulty, route, optional_max_tokens)."""
     low = text.lower()
     slim = _flag_on("ROUGE_PLAN_SLIM")
+    if slim and is_table_clause(text):
+        return "hard", "INT8", 192
     if domain == "maths":
         if solve_arithmetic(text) is not None:
             return "easy", "PYTHON", 64
@@ -505,6 +566,8 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
         if slim and "regex" in low:
             return "hard", "INT8", 64
         return "hard", "INT8", 320 if slim else 400
+    if slim and re.search(r"\b(?:one[\s-]+line|moral|subject\s+line|quiz\s+question)\b", low):
+        return "easy", "INT4", 64
     if domain == "creative":
         if re.search(r"\b(?:haiku|limerick)\b", low):
             return "hard", "INT8", 80 if slim else 200
@@ -552,6 +615,12 @@ def topo_order(n_clauses: int, deps: list[list[int]]) -> list[int]:
 def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
     """Compact zero-fluff system prompt for ROUGE_PLAN_SLIM=1."""
     low = (clause_text or "").lower()
+    if is_table_clause(clause_text):
+        return (
+            "Return only a complete Markdown table with one row per character/item listed in the context "
+            "(first column = Character/Name; remaining columns = each requested attribute), filled concisely "
+            "from the context. Do not leave cells blank or add commentary."
+        )
     if clause_type == "code":
         if "regex" in low:
             return "Return only the regex pattern on one line. No backticks, no explanation, no extra text."
@@ -564,7 +633,7 @@ def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
         return "Translate accurately into the requested language. Output only the translation with no source-language words left untranslated."
     if clause_type == "creative":
         if "story" in low:
-            return "Write a short, complete story (110-160 words) with named human characters and a clear ending. No title or intro."
+            return "Write a concise, complete story (130-190 words) with named human characters and a clear beginning, climax, and ending. No title or intro."
         if "haiku" in low:
             return "Write only a 3-line haiku (5-7-5 syllables). No title or explanation."
         if "limerick" in low:
@@ -754,6 +823,25 @@ def _strip_code_fences(text: str) -> str:
     return re.sub(r"```.*?```", "", text, flags=re.DOTALL).strip()
 
 
+def _check_table_output(raw: str) -> tuple[bool, str]:
+    """Verify Markdown table has header, separator, >=1 row, and no blank data cells."""
+    table_lines = [ln.strip() for ln in raw.splitlines() if ln.strip().startswith("|") and ln.strip().endswith("|")]
+    if len(table_lines) < 3:
+        return False, "table_missing_rows"
+    sep = table_lines[1]
+    if not re.search(r"---", sep):
+        return False, "table_missing_separator"
+    data_rows = table_lines[2:]
+    header_cols = len([c for c in table_lines[0].strip("|").split("|")])
+    for row in data_rows:
+        cells = [c.strip() for c in row.strip("|").split("|")]
+        if len(cells) < header_cols:
+            return False, "table_short_row"
+        if any(not c or c in {"-", "—", "N/A", "n/a", "Unknown", "unknown"} for c in cells):
+            return False, "table_blank_cell"
+    return True, "ok"
+
+
 def check_leaf_output(clause_text: str, output: str, clause_type: str = "") -> tuple[bool, str]:
     """Deterministic post-leaf check (returns (ok, reason))."""
     raw = (output or "").strip()
@@ -763,6 +851,10 @@ def check_leaf_output(clause_text: str, output: str, clause_type: str = "") -> t
         return False, "meta_text"
     if clause_type == "code" and not looks_like_code(raw):
         return False, "no_valid_code"
+    if _flag_on("ROUGE_PLAN_SLIM") and is_table_clause(clause_text):
+        ok_tbl, tbl_reason = _check_table_output(raw)
+        if not ok_tbl:
+            return False, tbl_reason
 
     non_code = _strip_code_fences(raw)
     for kind, n in detect_constraints(clause_text):
@@ -932,14 +1024,41 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
                         normalized_deps.append([later, story_idx])
                     else:
                         normalized_deps.append([later, earlier])
+                # If a table clause follows a character-list clause, also depend on the list
+                # so the table rows match the exact extracted character list.
+                char_list_idx = next(
+                    (
+                        i for i, c in enumerate(clauses_text)
+                        if i > story_idx
+                        and domains[i] == "list"
+                        and not is_table_clause(c)
+                        and re.search(r"\b(?:characters?|cast)\b", c, re.IGNORECASE)
+                    ),
+                    None,
+                )
+                if char_list_idx is not None:
+                    for i, c in enumerate(clauses_text):
+                        if i > char_list_idx and is_table_clause(c):
+                            if [i, story_idx] not in normalized_deps:
+                                normalized_deps.append([i, story_idx])
+                            if [i, char_list_idx] not in normalized_deps:
+                                normalized_deps.append([i, char_list_idx])
                 deps = normalized_deps
             # Check no clause is untyped when splitting a dependent DAG
             if all(d != "other" for d in domains):
+                # Give story producers with table/attribute dependents extra room for concrete details
+                if _flag_on("ROUGE_PLAN_SLIM"):
+                    for i, cp in enumerate(clause_plans):
+                        if cp["type"] == "creative" and "story" in cp["text"].lower():
+                            if _has_table_dependent(clause_plans, deps, i):
+                                cp["max_tokens"] = max(cp.get("max_tokens", 280), 340)
                 # Refine short dependent instructions with explicit antecedent clarity
                 for later, earlier in deps:
                     cp_l = clause_plans[later]
                     low_l = cp_l["text"].lower()
-                    if "leaf_text" not in cp_l and re.search(r"\b(?:moral|characters?|cast)\b", low_l):
+                    if "leaf_text" not in cp_l and is_table_clause(low_l):
+                        cp_l["leaf_text"] = f"Create {cp_l['text'].strip()} using only the details from the context above."
+                    elif "leaf_text" not in cp_l and re.search(r"\b(?:moral|characters?|cast)\b", low_l):
                         cp_l["leaf_text"] = f"{cp_l['text'].strip()} (from the story above)"
                     elif "leaf_text" not in cp_l and re.search(r"\bsubject\s+line\b", low_l):
                         cp_l["leaf_text"] = "Write one concise email subject line for the email above."
@@ -1021,7 +1140,7 @@ _TYPE_LABELS = {
 
 _LEADING_TASK_VERB_RE = re.compile(
     r"^(?:please\s+|can\s+you\s+|could\s+you\s+|also\s*,?\s*)?"
-    r"(?:write|create|list|give\s+me|give|explain|summari[sz]e|describe|"
+    r"(?:write|create|list\s+out|list|give\s+me|give|explain|summari[sz]e|describe|"
     r"calculate|compute|convert|translate|find|count|generate|compose|draft|"
     r"outline|tell\s+me|show\s+me|build)\s+",
     re.IGNORECASE,
@@ -1038,12 +1157,23 @@ _TRAILING_OFFER_RE = re.compile(
 )
 
 
+_DANGLING_LABEL_WORDS = frozenset(
+    {"such", "as", "about", "of", "the", "a", "an", "for", "with", "in", "and", "to", "by", "on"}
+)
+
+
 def _short_clause_label(clause_text: str, max_words: int = 8) -> str:
     short = _LEADING_TASK_VERB_RE.sub("", clause_text.strip()).strip(" .,:;")
+    if _flag_on("ROUGE_PLAN_SLIM"):
+        short = re.sub(r"^(?:a|an)\s+table\s+(?:about|of|for)\s+", "", short, flags=re.IGNORECASE)
+        short = re.sub(r"\s+such\s+as\b.*$", "", short, flags=re.IGNORECASE)
     if not short:
         short = clause_text.strip(" .,:;")
-    words = short.split()
-    return " ".join(words[:max_words])
+    words = short.split()[:max_words]
+    if _flag_on("ROUGE_PLAN_SLIM"):
+        while len(words) > 1 and words[-1].lower().strip(".,:;") in _DANGLING_LABEL_WORDS:
+            words.pop()
+    return " ".join(words)
 
 
 def _detect_code_lang(clause_text: str) -> str:
@@ -1141,7 +1271,11 @@ def render_join(plan: RulePlan, leaf_outputs: list[str]) -> str:
     sections = [] if slim else [f"Here are the answers to your {n} requests."]
     for idx, clause in enumerate(clauses, start=1):
         raw = leaf_outputs[idx - 1] if idx - 1 < len(leaf_outputs) else ""
-        label = _TYPE_LABELS.get(clause["type"], "Other")
+        label = (
+            "Table"
+            if slim and is_table_clause(clause["text"])
+            else _TYPE_LABELS.get(clause["type"], "Other")
+        )
         short = _short_clause_label(clause["text"])
         heading = f"### {idx}. {label}: {short}"
         body = _cleanup_leaf(clause, raw, heading)

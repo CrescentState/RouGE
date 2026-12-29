@@ -122,3 +122,31 @@ def test_hook_executes_deps_in_order_and_ui_draws_dep_edge(monkeypatch) -> None:
     ui = importlib.import_module("ui")
     chart = ui.build_rule_plan_mermaid_chart(res)
     assert "node_rp_0 -. context .-> node_rp_1" in chart
+
+
+def test_downstream_requirements_and_table_chain(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+    prompt = (
+        "create a short story based on hill climbing and list out the characters. "
+        "Also, a table about feature of the characters such as eyes,nose,hair,etc."
+    )
+    plan = rpb.rules_plan(prompt)
+    assert plan is not None and plan["decision"] == "split" and plan["reason"] == "dependent_dag"
+    assert [1, 0] in plan["deps"]
+    assert [2, 0] in plan["deps"]
+    assert [2, 1] in plan["deps"]
+    assert plan["clauses"][0]["max_tokens"] >= 340
+    hint = rpb.downstream_requirements_hint(plan["clauses"], plan["deps"], 0)
+    assert "3 distinct named characters" in hint
+    assert "eyes,nose,hair" in hint
+    assert "complete Markdown table" in rpb.slim_leaf_system_prompt("list", plan["clauses"][2]["text"])
+
+    ok_bad, why = rpb.check_leaf_output(plan["clauses"][2]["text"], "| Name | Eyes | Nose | Hair |\n|---|---|---|---|\n| John | | | |", "list")
+    assert not ok_bad and why == "table_blank_cell"
+    ok_good, _ = rpb.check_leaf_output(plan["clauses"][2]["text"], "| Name | Eyes | Nose | Hair |\n|---|---|---|---|\n| Maya | Brown | Small | Black |", "list")
+    assert ok_good
+
+    joined = rpb.render_join(plan, ["Story.", "Maya", "| Name | Eyes | Nose | Hair |\n|---|---|---|---|\n| Maya | Brown | Small | Black |"])
+    assert "### 2. List: the characters" in joined
+    assert "### 3. Table: feature of the characters" in joined

@@ -837,9 +837,23 @@ def _rule_plan_hook(
             mt = LEAF_STOP_TOKEN_CAPS.get(c["type"], LEAF_STOP_DEFAULT_MAX_TOKENS) if leaf_stop else c.get("max_tokens", LEAF_MAX_TOKENS)
             sp = LEAF_SYSTEM_PROMPT
         hint = mod.constraint_hint(txt) if checks_on and hasattr(mod, "constraint_hint") else ""
-        ctx_parts = [results_by_idx[p].response.strip() for p in prereqs[i] if p in results_by_idx and results_by_idx[p].response.strip()]
-        core_prompt = f"Context:\n" + "\n\n".join(ctx_parts) + f"\n\nTask: {ltxt}" if ctx_parts and deps_on else ltxt
-        prompt_sent = f"{core_prompt}\n{hint}" if hint else core_prompt
+        req_hint = (
+            mod.downstream_requirements_hint(clauses, deps, i)
+            if deps_on and slim_on and not prereqs[i] and hasattr(mod, "downstream_requirements_hint")
+            else ""
+        )
+        if deps_on and prereqs[i]:
+            ctx_blocks = []
+            for p in prereqs[i]:
+                if p in results_by_idx and results_by_idx[p].response.strip():
+                    p_label = clauses[p]["type"].capitalize() if len(prereqs[i]) > 1 else ""
+                    hdr = f"{p_label}:" if p_label else "Context:"
+                    ctx_blocks.append(f"{hdr}\n{results_by_idx[p].response.strip()}")
+            core_prompt = "\n\n".join(ctx_blocks) + f"\n\nTask: {ltxt}" if ctx_blocks else ltxt
+        else:
+            core_prompt = ltxt
+        extra_parts = [p for p in (hint,) if p]
+        prompt_sent = (f"{req_hint}\n\n" if req_hint else "") + core_prompt + ("\n" + "\n".join(extra_parts) if extra_parts else "")
         gen = (generate_int4 if eng == "INT4" else generate_int8)(prompt_sent, request_id=f"{run_id}:rp_{i}", system_prompt=sp, max_tokens=mt, purpose="leaf")
         if checks_on and hasattr(mod, "check_leaf_output"):
             ok, fail_reason = mod.check_leaf_output(txt, gen.response, c["type"])
@@ -847,6 +861,7 @@ def _rule_plan_hook(
                 (not slim_on)
                 or fail_reason in {"empty_output", "meta_text", "no_valid_code"}
                 or fail_reason.startswith("list_items=")
+                or fail_reason.startswith("table_")
             )
             if should_retry:
                 retries, retry_tok = retries + 1, retry_tok + gen.generated_tokens
