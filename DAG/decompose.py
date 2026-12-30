@@ -394,7 +394,10 @@ def generate(
         payload["seed"] = effective_seed
     if min_tokens > 0:
         payload["min_tokens"] = min_tokens
-    if reset_cache:
+    env_reset_cache = os.getenv("ROUGE_RESET_CACHE", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if reset_cache or env_reset_cache:
         payload["reset_cache"] = True
     _record_llm_call(purpose)
     resp = requests.post(f"{API_URL}/generate", json=payload, timeout=90)

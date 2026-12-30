@@ -188,3 +188,26 @@ def test_real_world_fixes(monkeypatch) -> None:
     p_work = rpb.rules_plan("Suggest a 3-day beginner home workout plan with no equipment, and make a table showing the day, target muscle group, and duration.")
     assert p_work is not None and p_work["decision"] == "split"
     assert "named characters" not in rpb.downstream_requirements_hint(p_work["clauses"], p_work["deps"], 0)
+
+
+def test_env_reset_cache_payload(monkeypatch) -> None:
+    decompose = importlib.import_module("DAG.decompose")
+
+    captured: list[dict] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict:
+            return {"response": "ok", "input_tokens": 5, "generated_tokens": 2, "max_tokens_used": 16}
+
+    monkeypatch.setattr(decompose.requests, "post", lambda url, json, timeout: (captured.append(json), _FakeResp())[1])
+
+    monkeypatch.delenv("ROUGE_RESET_CACHE", raising=False)
+    decompose.generate_int4("hi", request_id="t0", system_prompt="s", max_tokens=16)
+    assert "reset_cache" not in captured[-1]
+
+    monkeypatch.setenv("ROUGE_RESET_CACHE", "1")
+    decompose.generate_int4("hi", request_id="t1", system_prompt="s", max_tokens=16)
+    assert captured[-1]["reset_cache"] is True
