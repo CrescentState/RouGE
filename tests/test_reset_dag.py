@@ -217,3 +217,31 @@ def test_env_reset_cache_payload(monkeypatch) -> None:
     monkeypatch.setenv("ROUGE_RESET_CACHE", "1")
     decompose.generate_int4("hi", request_id="t1", system_prompt="s", max_tokens=16)
     assert captured[-1]["reset_cache"] is True
+
+
+def test_equal_caps_and_general_length_constraints(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_EQUAL_CAPS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+    monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
+
+    assert rpb.dynamic_max_tokens("hello") == 1024
+    assert rpb.dynamic_max_tokens("Write a detailed story with 1500 words") == 2378
+    assert rpb.dynamic_max_tokens("Write a 1,500-word essay") == 2378
+    assert rpb.dynamic_max_tokens("Write 8 paragraphs about space") == 1568
+    assert rpb.dynamic_max_tokens("List 30 interview questions") == 1478
+    assert rpb.dynamic_max_tokens("Write a 10000 word novel") == 4096  # clamped safely
+
+    assert rpb.detect_constraints("Write a detailed story with 1500 words") == [("target_words", 1500)]
+    assert "approximately 1500 words" in rpb.constraint_hint("Write a detailed story with 1500 words")
+    assert rpb.detect_constraints("Summarize in at most 120 words") == [("max_words", 120)]
+    assert "at most 120 words" in rpb.constraint_hint("Summarize in at most 120 words")
+
+    sp = rpb.slim_leaf_system_prompt("creative", "Write a detailed story with 1500 words")
+    assert "180-260" not in sp
+    assert "requested length" in sp
+
+    plan = rpb.rules_plan("Write a detailed story with 1500 words based on hill climbing and list out the characters.")
+    assert plan is not None and plan["decision"] == "split"
+    assert plan["clauses"][0]["max_tokens"] == 2378
+    assert plan["clauses"][1]["max_tokens"] == 1024
+    assert "180-260" not in rpb.downstream_requirements_hint(plan["clauses"], plan["deps"], 0)

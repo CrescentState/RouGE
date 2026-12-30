@@ -13,6 +13,7 @@ os.environ.setdefault("ROUGE_TEMPERATURE", "0")
 if os.environ["ROUGE_TEMPERATURE"].strip() in {"0", "0.0"}:
     os.environ.setdefault("ROUGE_SEED", "0")
 os.environ.setdefault("ROUGE_RESET_CACHE", "1")
+os.environ.setdefault("ROUGE_EQUAL_CAPS", "1")
 
 from benchmark import (
     BenchmarkOutcome,
@@ -347,7 +348,8 @@ st.markdown(
     f"**Free VRAM:** {_vram_text} | "
     f"**Context:** `{CONTEXT_SIZE} tokens` | "
     f"**Sampling:** `temp={os.environ['ROUGE_TEMPERATURE']}, seed={os.environ.get('ROUGE_SEED', 'random')}` | "
-    f"**Reset KV cache:** `{os.environ['ROUGE_RESET_CACHE']}`"
+    f"**Reset KV cache:** `{os.environ['ROUGE_RESET_CACHE']}` | "
+    f"**Equal caps:** `{os.environ['ROUGE_EQUAL_CAPS']}`"
 )
 st.divider()
 

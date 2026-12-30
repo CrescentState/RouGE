@@ -818,6 +818,12 @@ def _rule_plan_hook(
             and plan.get("reason") == "shared_payload"
             and not (classification.payload or any(c.payload for c in classification.clauses))
         ):
+            eq_caps = _switch("ROUGE_EQUAL_CAPS", default_on=False)
+            direct_mt = (
+                mod.dynamic_max_tokens(clean_prompt, FINAL_MAX_TOKENS)
+                if eq_caps and hasattr(mod, "dynamic_max_tokens")
+                else BREAKEVEN_MAX_TOKENS
+            )
             return _direct_answer(
                 run_id=run_id,
                 clean_prompt=clean_prompt,
@@ -828,7 +834,7 @@ def _rule_plan_hook(
                 resolved_via="rule_plan_single",
                 note="Inline bulleted payload served directly by INT8 to preserve full context.",
                 classify_note=classify_note,
-                max_tokens=BREAKEVEN_MAX_TOKENS,
+                max_tokens=direct_mt,
                 system_prompt=DIRECT_SYSTEM_PROMPT,
                 gate_reason="rule_plan:inline_payload_int8",
             )
@@ -853,7 +859,15 @@ def _rule_plan_hook(
             results_by_idx[i] = TaskResult(f"rp_{i}", txt, ans, "python", engine="PYTHON")
             continue
         eng = "INT4" if route == "INT4" else "INT8"
-        if slim_on:
+        eq_caps = _switch("ROUGE_EQUAL_CAPS", default_on=False)
+        if eq_caps:
+            mt = (
+                mod.dynamic_max_tokens(txt, FINAL_MAX_TOKENS)
+                if hasattr(mod, "dynamic_max_tokens")
+                else FINAL_MAX_TOKENS
+            )
+            sp = mod.slim_leaf_system_prompt(c["type"], ltxt) if slim_on and hasattr(mod, "slim_leaf_system_prompt") else LEAF_SYSTEM_PROMPT
+        elif slim_on:
             mt = c.get("max_tokens", LEAF_MAX_TOKENS)
             sp = mod.slim_leaf_system_prompt(c["type"], ltxt) if hasattr(mod, "slim_leaf_system_prompt") else LEAF_SYSTEM_PROMPT
         else:
@@ -1802,7 +1816,11 @@ def run_pipeline(
                         "error message once (do not repeat them or add a second analysis section), then write "
                         "a concise 2-sentence incident summary."
                     )
-                    payload_max_tok = 180
+                    payload_max_tok = (
+                        FINAL_MAX_TOKENS
+                        if _switch("ROUGE_EQUAL_CAPS", default_on=False)
+                        else 180
+                    )
                 return _direct_answer(
                     run_id=run_id,
                     clean_prompt=single_prompt,
@@ -1833,7 +1851,11 @@ def run_pipeline(
                     f"({gate_reason})."
                 ),
                 classify_note=classify_note,
-                max_tokens=BREAKEVEN_MAX_TOKENS,
+                max_tokens=(
+                    FINAL_MAX_TOKENS
+                    if _switch("ROUGE_EQUAL_CAPS", default_on=False)
+                    else BREAKEVEN_MAX_TOKENS
+                ),
                 system_prompt=direct_system_prompt,
                 gate_reason=gate_reason,
             )
@@ -1854,7 +1876,11 @@ def run_pipeline(
                 "(below the parse break-even point)."
             ),
             classify_note=classify_note,
-            max_tokens=BREAKEVEN_MAX_TOKENS,
+            max_tokens=(
+                FINAL_MAX_TOKENS
+                if _switch("ROUGE_EQUAL_CAPS", default_on=False)
+                else BREAKEVEN_MAX_TOKENS
+            ),
             system_prompt=direct_system_prompt,
             gate_reason="breakeven_direct" if _switch("ROUGE_PLAN_DAG_DEPS", default_on=False) else None,
         )

@@ -570,6 +570,64 @@ def _extract_example_attrs(text: str) -> str:
     return cleaned
 
 
+_LENGTH_WORD_RE = re.compile(
+    r"\b(\d[\d,]*|\w+)[\s-]+words?\b",
+    re.IGNORECASE,
+)
+_CEILING_WORD_RE = re.compile(
+    r"\b(?:at\s+most|under|max(?:imum)?|no\s+more\s+than|up\s+to|within|less\s+than)\s+"
+    r"(\d[\d,]*(?:\s+words?)?|\w+\s+words?)\b",
+    re.IGNORECASE,
+)
+_LENGTH_PARA_RE = re.compile(r"\b(\d[\d,]*)[\s-]+paragraphs?\b", re.IGNORECASE)
+_LENGTH_PAGE_RE = re.compile(r"\b(\d[\d,]*)[\s-]+pages?\b", re.IGNORECASE)
+_LENGTH_BIG_ITEMS_RE = re.compile(
+    r"\b(\d[\d,]*)[\s-]+(?:\w+[\s-]+)?(?:items?|tips?|questions?|bullets?|steps?|lines?|examples?|points?)\b",
+    re.IGNORECASE,
+)
+
+
+def has_explicit_length(text: str) -> bool:
+    """True when the user explicitly requests a word/paragraph/page/sentence/line length."""
+    return bool(
+        re.search(
+            r"\b(?:\d[\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|"
+            r"eleven|twelve|fifteen|twenty)[\s-]+(?:words?|paragraphs?|pages?|sentences?|lines?)\b",
+            text or "",
+            re.IGNORECASE,
+        )
+    )
+
+
+def dynamic_max_tokens(text: str, base_cap: int = 1024, max_cap: int = 4096) -> int:
+    """Compute a fair output token ceiling matching explicit user length targets.
+
+    Shared by both Normal INT8 and Middleware when ROUGE_EQUAL_CAPS=1.
+    Always returns at least `base_cap` and never exceeds `max_cap`.
+    """
+    needed = base_cap
+    if not text:
+        return needed
+    for m in _LENGTH_WORD_RE.finditer(text):
+        raw = m.group(1).replace(",", "")
+        n = int(raw) if raw.isdigit() else _WORD_NUMS.get(raw.lower(), 0)
+        if n > 0:
+            needed = max(needed, int(n * 1.5) + 128)
+    for m in _LENGTH_PARA_RE.finditer(text):
+        n = int(m.group(1).replace(",", ""))
+        if n > 0:
+            needed = max(needed, n * 180 + 128)
+    for m in _LENGTH_PAGE_RE.finditer(text):
+        n = int(m.group(1).replace(",", ""))
+        if n > 0:
+            needed = max(needed, n * 500 + 128)
+    for m in _LENGTH_BIG_ITEMS_RE.finditer(text):
+        n = int(m.group(1).replace(",", ""))
+        if n >= 10:
+            needed = max(needed, n * 45 + 128)
+    return min(needed, max_cap)
+
+
 def downstream_requirements_hint(
     clauses: list[ClausePlan], deps: list[list[int]], producer_idx: int
 ) -> str:
@@ -620,8 +678,14 @@ def downstream_requirements_hint(
             f"Include concrete details needed for these follow-up tasks directly in your response "
             f"(do NOT output the follow-up table itself): {'; '.join(table_deps)}."
         )
+    producer_text = clauses[producer_idx]["text"]
+    length_clause = (
+        "following the requested length closely"
+        if has_explicit_length(producer_text)
+        else "180-260 words"
+    )
     return (
-        f"Requirements: Write a complete story (180-260 words) with a clear beginning, climb/climax, and ending. "
+        f"Requirements: Write a complete story ({length_clause}) with a clear beginning, climb/climax, and ending. "
         f"Feature 3 distinct named characters (introduced together in the opening paragraph), "
         f"{attr_clause}. Do NOT write any list, table, or moral after the story."
     )
@@ -631,48 +695,50 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
     """Return (difficulty, route, optional_max_tokens)."""
     low = text.lower()
     slim = _flag_on("ROUGE_PLAN_SLIM")
+    equal_caps = _flag_on("ROUGE_EQUAL_CAPS")
+    eq_mt = dynamic_max_tokens(text, 1024) if equal_caps else None
     if slim and is_table_clause(text):
-        return "hard", "INT8", 192
+        return "hard", "INT8", eq_mt if eq_mt is not None else 192
     if domain == "maths":
         if solve_arithmetic(text) is not None:
             return "easy", "PYTHON", 64
-        return "easy", "INT4", 96 if slim else 120
+        return "easy", "INT4", eq_mt if eq_mt is not None else (96 if slim else 120)
     if domain == "code":
         if slim and "regex" in low:
-            return "hard", "INT8", 64
-        return "hard", "INT8", 320 if slim else 400
+            return "hard", "INT8", eq_mt if eq_mt is not None else 64
+        return "hard", "INT8", eq_mt if eq_mt is not None else (320 if slim else 400)
     if slim and re.search(r"\b(?:one[\s-]+line|moral|subject\s+line|quiz\s+question)\b", low):
-        return "easy", "INT4", 64
+        return "easy", "INT4", eq_mt if eq_mt is not None else 64
     if domain == "creative":
         if re.search(r"\b(?:haiku|limerick)\b", low):
-            return "hard", "INT8", 80 if slim else 200
+            return "hard", "INT8", eq_mt if eq_mt is not None else (80 if slim else 200)
         if re.search(r"\b(?:poem|song)\b", low):
-            return "hard", "INT8", 160 if slim else 200
+            return "hard", "INT8", eq_mt if eq_mt is not None else (160 if slim else 200)
         if "story" in low:
-            return "hard", "INT8", 450 if slim else 400
+            return "hard", "INT8", eq_mt if eq_mt is not None else (450 if slim else 400)
         if slim and re.search(r"\b(?:workout|recipe)\b", low):
-            return "hard", "INT8", 280
+            return "hard", "INT8", eq_mt if eq_mt is not None else 280
         if slim and re.search(r"\b(?:discount|customer)\b", low):
-            return "hard", "INT8", 120
+            return "hard", "INT8", eq_mt if eq_mt is not None else 120
         if slim and re.search(r"\b(?:bug\s+report|itinerary)\b", low):
-            return "easy", "INT4", 240
+            return "easy", "INT4", eq_mt if eq_mt is not None else 240
         # email or other light creative
-        return "easy", "INT4", 160 if slim else 220
+        return "easy", "INT4", eq_mt if eq_mt is not None else (160 if slim else 220)
     if domain == "list":
-        return "easy", "INT4", 96 if slim else 120
+        return "easy", "INT4", eq_mt if eq_mt is not None else (96 if slim else 120)
     if domain == "translate":
         if _flag_on("ROUGE_PLAN_DAG_DEPS"):
-            return "hard", "INT8", 80 if slim else 150
-        return "easy", "INT4", 80 if slim else 150
+            return "hard", "INT8", eq_mt if eq_mt is not None else (80 if slim else 150)
+        return "easy", "INT4", eq_mt if eq_mt is not None else (80 if slim else 150)
     if domain in ("explain", "summary"):
         if slim and re.search(r"\b(?:one[\s-]+line|subject\s+line|quiz\s+question|moral)\b", low):
-            return "easy", "INT4", 64
+            return "easy", "INT4", eq_mt if eq_mt is not None else 64
         if _flag_on("ROUGE_PLAN_DAG_DEPS") and slim and re.search(
             r"\b(?:differ\s+from|difference|vs\.?|compare|more\s+formal|which\s+one|handles?)\b", low
         ):
-            return "hard", "INT8", 120
-        return "easy", "INT4", 120 if slim else 150
-    return "easy", "INT4", 120 if slim else 150
+            return "hard", "INT8", eq_mt if eq_mt is not None else 120
+        return "easy", "INT4", eq_mt if eq_mt is not None else (120 if slim else 150)
+    return "easy", "INT4", eq_mt if eq_mt is not None else (120 if slim else 150)
 
 
 def topo_order(n_clauses: int, deps: list[list[int]]) -> list[int]:
@@ -718,6 +784,8 @@ def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
         return "Translate accurately into ALL requested target language(s), clearly labeled. Output only the translation(s) with no source-language words left untranslated."
     if clause_type == "creative":
         if "story" in low:
+            if has_explicit_length(clause_text):
+                return "Write a complete story with named human characters and a clear beginning, climax, and ending, following the requested length closely. No title or intro."
             return "Write a complete story (180-260 words) with named human characters and a clear beginning, climax, and ending. No title or intro."
         if "haiku" in low:
             return "Write only a 3-line haiku (5-7-5 syllables). No title or explanation."
@@ -732,7 +800,7 @@ def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
         return "Return only the requested items, one per line. No intro or outro."
     if re.search(r"\b(?:moral|quiz\s+question|subject\s+line)\b", low):
         return "Answer in exactly one concise line based strictly on the context. No intro or quotes commentary."
-    if re.search(r"\bsummari[sz]e\b", low) and not re.search(r"\bsentences?\b|\bwords?\b|\blines?\b", low):
+    if re.search(r"\bsummari[sz]e\b", low) and not has_explicit_length(clause_text):
         return "Summarize concisely in 2 short sentences. No preamble or extra commentary."
     return "Answer directly in the exact requested sentence count, separating sentences with periods. No preamble or extra commentary."
 
@@ -810,12 +878,29 @@ def detect_constraints(text: str) -> list[tuple[str, int]]:
         n = _parse_num(m.group(1) or m.group(2))
         if n and n > 0:
             found.append(("list_items", n))
-    # Words: "N words", "N-word"
-    m = re.search(rf"\b({_NUM_PAT})[\s-]+words?\b", text, re.IGNORECASE)
-    if m:
-        n = _parse_num(m.group(1))
-        if n and n > 0:
-            found.append(("max_words", n))
+    # Words: "N words", "N-word" (distinguish ceiling vs target under ROUGE_EQUAL_CAPS=1)
+    if _flag_on("ROUGE_EQUAL_CAPS"):
+        m_w = re.search(r"\b(\d[\d,]*|\w+)[\s-]+words?\b", text, re.IGNORECASE)
+        if m_w:
+            raw_num = m_w.group(1).replace(",", "")
+            n = int(raw_num) if raw_num.isdigit() else _parse_num(raw_num)
+            if n and n > 0:
+                is_ceiling = bool(
+                    re.search(
+                        r"\b(?:at\s+most|under|max(?:imum)?|no\s+more\s+than|up\s+to|within|less\s+than)\s+"
+                        + re.escape(m_w.group(1))
+                        + r"[\s-]+words?\b",
+                        text,
+                        re.IGNORECASE,
+                    )
+                )
+                found.append(("max_words" if is_ceiling else "target_words", n))
+    else:
+        m = re.search(rf"\b({_NUM_PAT})[\s-]+words?\b", text, re.IGNORECASE)
+        if m:
+            n = _parse_num(m.group(1))
+            if n and n > 0:
+                found.append(("max_words", n))
     return found
 
 
@@ -852,6 +937,12 @@ def constraint_hint(text: str, *, stronger: bool = False) -> str:
                 f"IMPORTANT: Do NOT exceed {n} words."
                 if stronger
                 else f"Use at most {n} words."
+            )
+        elif kind == "target_words":
+            hints.append(
+                f"IMPORTANT: Write approximately {n} words — develop the response fully and do not stop early."
+                if stronger
+                else f"Aim for approximately {n} words."
             )
     return " ".join(hints)
 

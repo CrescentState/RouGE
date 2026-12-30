@@ -565,11 +565,16 @@ def run_benchmark(
 
     try:
         if mode == "normal":
+            normal_max_tokens = FINAL_MAX_TOKENS
+            if os.getenv("ROUGE_EQUAL_CAPS", "").strip().lower() in {"1", "true", "yes", "on"}:
+                from DAG.rule_plan_b import dynamic_max_tokens
+
+                normal_max_tokens = dynamic_max_tokens(clean_prompt, FINAL_MAX_TOKENS)
             generation = generate_int8(
                 clean_prompt,
                 request_id=f"{identifier}:normal",
                 system_prompt=system_prompt,
-                max_tokens=FINAL_MAX_TOKENS,
+                max_tokens=normal_max_tokens,
                 purpose="normal",
                 baseline_mode="normal:int8",
             )
