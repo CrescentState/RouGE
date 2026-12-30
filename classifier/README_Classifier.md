@@ -20,7 +20,7 @@ prompt ──▶ segment.py ──▶ embedder.py ──▶ aggregate.py ──�
 
 ## Bank and evaluation data
 
-The prototype bank contains 96 diverse anchors for each supported learned task type: summarization, extraction, code generation, and creative writing. Anchors include code-bearing prompts in every class (summarize a module, extract TODO comments, write a poem about a bug), so the presence of code vocabulary does not by itself imply code generation. `unknown` is intentionally not a prototype category; it is produced when confidence falls below the configured floor. Near-ties keep their best type but are conservatively marked `high` entropy.
+The prototype bank contains 128 diverse anchors for each supported learned task type: summarization, extraction, code generation, and creative writing. Anchors include code-bearing prompts in every class (summarize a module, extract TODO comments, write a poem about a bug), so the presence of code vocabulary does not by itself imply code generation. `unknown` is intentionally not a prototype category; it is produced when confidence falls below the configured floor. Near-ties keep their best type but are conservatively marked `high` entropy.
 
 `data/evaluation.jsonl` contains held-out fixtures covering all four learned task types, mixed intent, unknown prompts, and segmentation edge cases. Each record includes the expected clause task types and aggregate label. See `data/README.md` for the schema. Asset tests ensure the bank remains balanced, fixture IDs remain unique, segmentation expectations are valid, and evaluation prompts do not leak into the prototype bank.
 

@@ -866,9 +866,9 @@
         "unknown",
         "creative_writing",
         "summarization",
+        "summarization",
         "unknown",
-        "unknown",
-        "unknown"
+        "extraction"
       ],
       "aggregate_label": "mixed_intent",
       "route": "INT8:breakeven_direct",
@@ -903,9 +903,9 @@
     }
   },
   "_meta": {
-    "reason": "Enrich prototype_bank.json from 64 to 96 balanced anchors per class (SEG-2 clause labels only; frozen section unchanged)",
-    "commit": "f4a8305",
-    "updated_at": "2026-12-30T00:29:43.672528+00:00",
+    "reason": "Enrich prototype_bank.json to 128 balanced anchors per class (512 total); SEG-2 clause labels only, frozen section unchanged",
+    "commit": "5980589",
+    "updated_at": "2026-12-30T00:37:39.366091+00:00",
     "flags_off": true,
     "prompt_count": 46
   }
