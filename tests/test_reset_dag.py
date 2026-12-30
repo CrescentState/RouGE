@@ -127,6 +127,7 @@ def test_hook_executes_deps_in_order_and_ui_draws_dep_edge(monkeypatch) -> None:
 def test_downstream_requirements_and_table_chain(monkeypatch) -> None:
     monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
     monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+    monkeypatch.delenv("ROUGE_EQUAL_CAPS", raising=False)
     prompt = (
         "create a short story based on hill climbing and list out the characters. "
         "Also, a table about feature of the characters such as eyes,nose,hair,etc."
