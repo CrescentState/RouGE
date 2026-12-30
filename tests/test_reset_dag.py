@@ -261,3 +261,98 @@ def test_equal_caps_and_general_length_constraints(monkeypatch) -> None:
     assert plan["clauses"][0]["max_tokens"] == 2378
     assert plan["clauses"][1]["max_tokens"] == 1024
     assert "180-260" not in rpb.downstream_requirements_hint(plan["clauses"], plan["deps"], 0)
+
+
+def test_refined_real_world_dag_planner(monkeypatch) -> None:
+    monkeypatch.setenv("ROUGE_PLAN_DAG_DEPS", "1")
+    monkeypatch.setenv("ROUGE_PLAN_SLIM", "1")
+    monkeypatch.setenv("ROUGE_PLAN_ELLIPSIS", "1")
+    monkeypatch.setenv("ROUGE_EQUAL_CAPS", "1")
+
+    # 1. DevOps/YAML/Dockerfile lexicon + code detection
+    p1 = rpb.rules_plan(
+        "Write a Dockerfile snippet to run a minimal FastAPI app on port 8000, "
+        "calculate 28% of 14,500, and explain blue-green deployment in two sentences."
+    )
+    assert p1 is not None and p1["decision"] == "split" and p1["deps"] == []
+    assert [c["route"] for c in p1["clauses"]] == ["INT8", "PYTHON", "INT4"]
+    assert rpb.looks_like_code("FROM python:3.11-slim\nWORKDIR /app\nEXPOSE 8000")
+    assert rpb.looks_like_code("apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler")
+
+    # 2. SQL "users table" must NOT be mistaken for a Markdown output table
+    assert not rpb.is_table_clause("Write a PostgreSQL query to find duplicate email addresses in a users table")
+    assert rpb.is_table_clause("create a table mapping each risk to a practical mitigation")
+    p3 = rpb.rules_plan(
+        "Write a PostgreSQL query to find duplicate email addresses in a users table "
+        "and another that deletes rows older than 90 days."
+    )
+    assert p3 is not None and p3["decision"] == "split"
+    assert [c["type"] for c in p3["clauses"]] == ["code", "code"]
+    assert p3["clauses"][1]["leaf_text"] == "Write a PostgreSQL query that deletes rows older than 90 days"
+
+    # 3. 4-clause story -> list -> table -> moral chain (with clean leaf_text, no double verb)
+    p5 = rpb.rules_plan(
+        "Write a short story about a lighthouse keeper during a storm, "
+        "list the characters, make a table with each character's role and main trait, "
+        "and give a one-line moral."
+    )
+    assert p5 is not None and p5["decision"] == "split" and p5["reason"] == "dependent_dag"
+    assert len(p5["clauses"]) == 4
+    assert [1, 0] in p5["deps"] and [2, 0] in p5["deps"] and [2, 1] in p5["deps"] and [3, 0] in p5["deps"]
+    assert not p5["clauses"][2]["leaf_text"].lower().startswith("create make")
+    joined = rpb.render_join(p5, ["Story.", "Mara", "| Character | Role | Trait |\n|---|---|---|\n| Mara | Keeper | Brave |", "Be brave."])
+    assert "### 3. Table: each character's role and main trait" in joined
+
+    # 4. Non-story producer -> list -> table chain (0 -> 1 -> 2)
+    p6 = rpb.rules_plan(
+        "Outline a small campus bike-rental startup idea, list 4 main risks, "
+        "and create a table mapping each risk to a practical mitigation."
+    )
+    assert p6 is not None and p6["decision"] == "split" and p6["reason"] == "dependent_dag"
+    assert [1, 0] in p6["deps"] and [2, 0] in p6["deps"] and [2, 1] in p6["deps"]
+
+    # 5. Headline links back to original English announcement, NOT Spanish translation
+    p7 = rpb.rules_plan(
+        "Write a short product announcement for a noise-canceling headset in 60 words, "
+        "then translate it into Spanish and give a 5-word headline for it."
+    )
+    assert p7 is not None and p7["decision"] == "split"
+    assert [1, 0] in p7["deps"] and [2, 0] in p7["deps"]
+
+    # 6. Story -> suspects dependency
+    p8 = rpb.rules_plan("Write a thriller story about a missing subway train under 250 words and list the suspects.")
+    assert p8 is not None and p8["decision"] == "split" and p8["deps"] == [[1, 0]]
+
+    # 7. Inline JSON payload stays single (shared_payload)
+    p12 = rpb.rules_plan(
+        'Given this payload, write a Python Pydantic model for it and explain which fields should be optional:\n'
+        '{"order_id": "ORD-99", "customer": "Rohan", "items": [{"sku": "A1", "qty": 2}], "discount": null}'
+    )
+    assert p12 is not None and p12["decision"] == "single" and p12["reason"] == "shared_payload"
+
+    # 8. Cross-clause numeric/logistics chain (12 people -> catering cost -> Slack reminder)
+    p14 = rpb.rules_plan(
+        "Plan a one-day team offsite schedule for 12 people in Bengaluru, "
+        "calculate the total catering cost if it is 850 per person, and draft a reminder message for Slack."
+    )
+    assert p14 is not None and p14["decision"] == "split" and p14["reason"] == "dependent_dag"
+    assert [1, 0] in p14["deps"] and [2, 0] in p14["deps"] and [2, 1] in p14["deps"]
+
+    # 9. Tightly coupled tradeoff/evaluation stays single (overlapping_subtasks)
+    p15 = rpb.rules_plan(
+        "Evaluate whether a small startup should use a monolith or microservices for an MVP, "
+        "list the deciding factors, and recommend one with reasoning."
+    )
+    assert p15 is not None and p15["decision"] == "single" and p15["reason"] == "overlapping_subtasks"
+
+    # 10. Code + pytest for "that same function" MUST have a dependency
+    p16 = rpb.rules_plan(
+        "Write a Python function to validate a strong password and then add unit tests using pytest for that same function."
+    )
+    assert p16 is not None and p16["decision"] == "split" and p16["deps"] == [[1, 0]]
+
+    # 11. Domain fixes for quiz question & summary for slack
+    p_quiz = rpb.rules_plan("Explain how HTTP cookies differ from localStorage in two sentences, and write a one-line quiz question about it.")
+    assert p_quiz is not None and p_quiz["clauses"][1]["type"] == "explain"
+    p_ops = rpb.rules_plan("hey can u write a short bug report for the checkout page crashing on empty cart, also give a 2 sentence summary for slack and calculate 35% of 240")
+    assert p_ops is not None and p_ops["clauses"][1]["type"] == "explain"

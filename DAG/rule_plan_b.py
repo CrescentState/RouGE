@@ -216,7 +216,8 @@ _TASK_VERB_START_RE = re.compile(
     r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?"
     r"(?:write|create|list|give|explain|summari[sz]e|describe|calculate|compute|"
     r"convert|translate|make|decide|check|find|count|generate|compose|draft|"
-    r"outline|tell|show|build|sort|compare|multiply|add|subtract|divide|another\s+that|one\s+that)\b",
+    r"outline|plan|evaluate|assess|analy[sz]e|recommend|add|tell|show|build|sort|"
+    r"compare|multiply|subtract|divide|another\s+that|one\s+that)\b",
     re.IGNORECASE,
 )
 
@@ -283,6 +284,12 @@ _LANG_NAME_RE = re.compile(
 
 
 _BULLET_LINE_RE = re.compile(r"^\s*[-*•]\s+\S+", re.MULTILINE)
+_JSON_OBJECT_PAYLOAD_RE = re.compile(r"[\{\[][\s\S]*\"[^\"]+\"\s*:\s*[\s\S]*\"[^\"]+\"\s*:\s*[\s\S]*[\}\]]")
+_CSV_LINE_RE = re.compile(r"^[^,\n]+,[^,\n]+,[^,\n]+", re.MULTILINE)
+_INLINE_VERB_START_RE = re.compile(
+    r"^(?:write|create|make|build|generate|draw|give|list|show|add|outline|plan|draft|compose|find|calculate|compute)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_shared_payload(prompt: str, classification: Any) -> bool:
@@ -297,8 +304,15 @@ def _has_shared_payload(prompt: str, classification: Any) -> bool:
         return True
     if len(_FENCED_BLOCK_RE.findall(prompt)) >= 1 and len(prompt.splitlines()) >= 10:
         return True
-    if _flag_on("ROUGE_PLAN_DAG_DEPS") and len(_BULLET_LINE_RE.findall(prompt)) >= 3:
-        return True
+    if _flag_on("ROUGE_PLAN_DAG_DEPS"):
+        if len(_BULLET_LINE_RE.findall(prompt)) >= 3:
+            return True
+        if _JSON_OBJECT_PAYLOAD_RE.search(prompt) and (
+            "\n" in prompt or re.search(r"\b(?:payload|json|object|record|data|given\s+this)\b", prompt, re.IGNORECASE)
+        ):
+            return True
+        if ":\n" in prompt and len(_CSV_LINE_RE.findall(prompt.split(":\n", 1)[1])) >= 3:
+            return True
     return False
 
 
@@ -314,10 +328,18 @@ def _split_clauses_b(prompt: str) -> tuple[list[str], int]:
 
     ambiguous_connectors = 0
     # First split on strong boundaries: sentence ends, semicolons, explicit connectors,
-    # or a comma directly followed by a task verb (", write a limerick", ", list ...")
+    # or a comma directly followed by a task verb (", write a limerick", ", list ...", ", make a table ...")
+    comma_verbs = (
+        r"write|create|list|give|explain|summari[sz]e|describe|calculate|compute|"
+        r"convert|translate|find|compose|draft|outline|plan|evaluate|recommend|"
+        r"make\s+(?:a|an|the)\s+(?:table|list|chart|plan|schedule|diagram)|"
+        r"add\s+(?:a|an|unit|\d+)"
+        if _flag_on("ROUGE_PLAN_DAG_DEPS")
+        else r"write|create|list|give|explain|summari[sz]e|describe|calculate|compute|convert|translate|find|compose|draft"
+    )
     strong_re = re.compile(
-        r"(?:[.!?]+\s+|\s*;\s*|\s*,\s*then\s+|\s+and\s+then\s+|\s+and\s+also\s+|\s*,\s*also\s+|"
-        r"\s*,\s+(?=(?:write|create|list|give|explain|summari[sz]e|describe|calculate|compute|convert|translate|find|compose|draft)\b))",
+        rf"(?:[.!?]+\s+|\s*;\s*|\s*,\s*then\s+|\s+and\s+then\s+|\s+and\s+also\s+|\s*,\s*also\s+|"
+        rf"\s*,\s+(?=(?:{comma_verbs})\b))",
         re.IGNORECASE,
     )
     raw_parts = [p.strip(" \t\r\n,.;:") for p in strong_re.split(text) if p.strip(" \t\r\n,.;:")]
@@ -352,17 +374,31 @@ def _split_clauses_b(prompt: str) -> tuple[list[str], int]:
 
 
 _DEPS_EXTRA_DOMAINS: dict[str, re.Pattern[str]] = {
-    "maths": re.compile(r"\b(?:multiply|add|subtract|divide)\b", re.IGNORECASE),
+    "code": re.compile(
+        r"\b(?:dockerfile|docker|yaml|yml|json|toml|xml|html|css|fastapi|flask|django|"
+        r"pytest|unittest|unit\s+tests?|pydantic|postgresql|postgres|mysql|sqlite|"
+        r"mongodb|terraform|nginx|snippet|manifest|schema|horizontalpodautoscaler|"
+        r"api\s+endpoint|code)\b",
+        re.IGNORECASE,
+    ),
+    "maths": re.compile(r"\b(?:multiply|add(?=\s+\d)|subtract|divide|total\s+cost|catering\s+cost)\b", re.IGNORECASE),
     "creative": re.compile(
-        r"\b(?:draft|message|letter|cover\s+letter|bug\s+report|slack|itinerary|recipe|workout)\b",
+        r"\b(?:draft|message|letter|cover\s+letter|bug\s+report|itinerary|recipe|workout|"
+        r"blog(?:\s+post)?|article|essay|newsletter|press\s+release|announcement|"
+        r"release\s+note|headline|tagline|slogan|caption|bio|outline|pitch|startup|"
+        r"proposal|schedule|plan(?!ning\b)|reminder|welcome\s+email|status\s+update)\b",
         re.IGNORECASE,
     ),
     "list": re.compile(
-        r"\b(?:characters?|cast|ingredients?|agenda|action\s+items?|questions?|table)\b",
+        r"\b(?:characters?|cast|suspects?|villains?|clues?|ingredients?|agenda|"
+        r"action\s+items?|risks?|mitigations?|checks?|tasks?|factors?|foods?|"
+        r"benefits?|challenges?|milestones?|table|sorting\s+algorithms?)\b",
         re.IGNORECASE,
     ),
     "explain": re.compile(
-        r"\b(?:moral|theme|subject\s+line|quiz\s+question|decide\s+whether|which\s+one|more\s+formal|differ\s+from|difference|handles?)\b",
+        r"\b(?:summary|overview|analogy|moral|theme|subject\s+line|quiz\s+question|"
+        r"evaluate|assess|analy[sz]e|recommend|compare|pros\s+and\s+cons|trade-?offs?|"
+        r"decide\s+whether|which\s+one|more\s+formal|differ\s+from|difference|handles?)\b",
         re.IGNORECASE,
     ),
 }
@@ -387,23 +423,40 @@ def _score_lexicon(text: str) -> tuple[Optional[str], bool]:
                 scores[dom] = scores.get(dom, 0) + hits
         if solve_arithmetic(text) is not None:
             return "maths", False
+        # High-precision intent overrides for common real-world phrasing:
+        # - "quiz question" / "subject line" / "2-sentence summary for slack" -> explain
+        if re.search(r"\b(?:quiz\s+question|subject\s+line|moral)\b", text, re.IGNORECASE):
+            return "explain", False
+        if re.search(r"\bsummary\b", text, re.IGNORECASE) and not re.search(r"\b(?:story|poem|haiku|email)\b", text, re.IGNORECASE):
+            return "explain", False
+        # - explicit table request always wins over generic nouns inside column list
+        if is_table_clause(text):
+            return "list", False
+        # - "headline/tagline/slogan" over generic words
+        if re.search(r"\b(?:headline|tagline|slogan)\b", text, re.IGNORECASE):
+            return "creative", False
+        # - "sorting algorithms" / "list 3 ..." should be list unless code snippet requested
+        if re.search(r"\blist\s+(?:\d+|the|\w+)\b", text, re.IGNORECASE) and not re.search(
+            r"\b(?:write|create|build|add)\s+(?:a\s+)?(?:python|javascript|sql|bash|yaml|dockerfile|pydantic|unit\s+tests?)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            if re.search(r"\b(?:algorithms?|suspects?|risks?|checks?|tasks?|factors?|foods?|items?|questions?|characters?|ingredients?)\b", text, re.IGNORECASE):
+                return "list", False
     if not scores:
         return None, True
     # Special priority: explicit "translate" wins over "list", "maths" wins when solve_arithmetic hits
     if solve_arithmetic(text) is not None and "maths" in scores:
         return "maths", False
-    # If clause starts with a strong creative verb/noun ("write a short thank-you email")
     max_score = max(scores.values())
     winners = [d for d, s in scores.items() if s == max_score]
     if len(winners) == 1:
         return winners[0], False
     # When ROUGE_PLAN_DAG_DEPS=1 break domain ties cleanly for known priority order
     if _flag_on("ROUGE_PLAN_DAG_DEPS"):
-        for pref in ("code", "maths", "translate", "list", "creative", "explain"):
+        for pref in ("code", "maths", "translate", "list", "explain", "creative"):
             if pref in winners:
                 return pref, False
-    # Tie-breaker within lexicon: code > maths > translate > creative > list > explain
-    # Only if truly tied without obvious winner, signal tie so embedder can break it
     return None, True
 
 
@@ -437,22 +490,94 @@ def _embedder_tiebreak(clause_text: str, classification: Any) -> tuple[Optional[
     return mapped, conf
 
 
+_DEPS_ARTIFACT_PRODUCERS = re.compile(
+    r"\b(?:story|poem|haiku|limerick|song|email|function|script|code|summary|"
+    r"essay|list|plan|query|regex|water\s+cycle|pros\s+and\s+cons|"
+    r"announcement|release\s+note|article|blog(?:\s+post)?|post|draft|pitch|"
+    r"startup(?:\s+idea)?|idea|proposal|schedule|outline|recipe|workout|itinerary|bug\s+report)\b",
+    re.IGNORECASE,
+)
+
+_DEPS_SAME_REF_RE = re.compile(
+    r"\b(?:(?:that|this|the)\s+same\s+(?:function|class|script|query|code|model|schema|snippet|story|poem|list|plan|email|table|report|draft|idea|post|article|announcement)|"
+    r"(?:that|this)\s+(?:function|class|script|query|code|model|schema|snippet|story|poem|email|report|draft|idea|post|article|announcement)|"
+    r"(?:for|from|of|about|on|using)\s+(?:that|this)(?:\s+same)?\b)",
+    re.IGNORECASE,
+)
+
+_OVERLAPPING_DECISION_RE = re.compile(
+    r"\b(?:evaluate|decide|determine|assess)\s+whether\b|\bshould\b.*\bor\b",
+    re.IGNORECASE,
+)
+
+
 def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]], Optional[str]]:
     """Detect dependencies and special single-call patterns across clauses."""
     deps: list[list[int]] = []
+    deps_on = _flag_on("ROUGE_PLAN_DAG_DEPS")
+
+    # Early check for tightly coupled evaluation/tradeoff/recommendation prompts
+    if deps_on and len(clauses) >= 2:
+        first_is_eval = bool(_OVERLAPPING_DECISION_RE.search(clauses[0]))
+        later_recommends = any(re.search(r"\b(?:recommend\s+one|decide\s+which|which\s+is\s+better|pick\s+one)\b", c, re.IGNORECASE) for c in clauses[1:])
+        if first_is_eval and later_recommends:
+            return [], "overlapping_subtasks"
+
     for idx in range(1, len(clauses)):
         cur = clauses[idx]
         cur_low = cur.lower()
         earlier = clauses[:idx]
-        has_antecedent = any(_ARTIFACT_PRODUCERS.search(e) for e in earlier)
+        producer_re = _DEPS_ARTIFACT_PRODUCERS if deps_on else _ARTIFACT_PRODUCERS
+        has_antecedent = any(producer_re.search(e) for e in earlier)
 
         # Skip self-contained "another function" / "another that ..." (NOT a dependency)
         if re.match(r"^(?:another|one)\s+that\b", cur_low):
             continue
 
+        # 0. Under ROUGE_PLAN_DAG_DEPS=1, catch "for that same function", "unit tests ... for that",
+        #    "headline for it" (linking back to the ORIGINAL producer, not an intermediate translation!)
+        if deps_on:
+            if re.search(r"\b(?:headline|tagline|slogan|title|caption)\b", cur_low):
+                orig_idx = next(
+                    (
+                        i for i, e in enumerate(earlier)
+                        if domains[i] in {"creative", "explain"} and domains[i] != "translate"
+                        and producer_re.search(e)
+                    ),
+                    None,
+                )
+                if orig_idx is not None:
+                    deps.append([idx, orig_idx])
+                    continue
+            if re.search(r"\b(?:unit\s+tests?|pytest|unittest)\b", cur_low) or _DEPS_SAME_REF_RE.search(cur):
+                code_match = next(
+                    (i for i in range(idx - 1, -1, -1) if domains[i] == "code"),
+                    None,
+                )
+                if code_match is not None and (
+                    re.search(r"\b(?:function|class|script|query|code|model|schema|snippet|unit\s+tests?|pytest|unittest)\b", cur_low)
+                ):
+                    deps.append([idx, code_match])
+                    continue
+                if has_antecedent and _DEPS_SAME_REF_RE.search(cur):
+                    # Link to the nearest non-translation producer
+                    prod_idx = next(
+                        (i for i in range(idx - 1, -1, -1) if domains[i] != "translate" and producer_re.search(earlier[i])),
+                        idx - 1,
+                    )
+                    deps.append([idx, prod_idx])
+                    continue
+
         # 1. Explicit back-reference with earlier producer antecedent
         if has_antecedent and _EXPLICIT_BACKREF_RE.search(cur):
-            deps.append([idx, idx - 1])
+            if deps_on:
+                # Prefer the original non-translation producer when multiple precede
+                non_tr = [i for i, d in enumerate(domains[:idx]) if d != "translate" and producer_re.search(earlier[i])]
+                src_i = non_tr[-1] if non_tr else idx - 1
+                # Special case: "translate it" links to the original text producer (already src_i)
+                deps.append([idx, src_i])
+            else:
+                deps.append([idx, idx - 1])
             continue
 
         # 2. Standalone "make <it/the X> <adj>" referring to earlier artifact
@@ -478,10 +603,28 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
             deps.append([idx, idx - 1])
             continue
 
-        # 6. Under ROUGE_PLAN_DAG_DEPS=1, link bare "characters"/"cast"/"moral" to earlier story
-        #    and bare "theme" to earlier poem/story/essay
-        if _flag_on("ROUGE_PLAN_DAG_DEPS"):
-            if re.search(r"\b(?:characters?|cast|moral)\b", cur_low) and any(
+        # 6. Under ROUGE_PLAN_DAG_DEPS=1, link semantic follow-ups to their real producers
+        if deps_on:
+            # Handle table clauses FIRST so "table mapping each risk..." links to both root AND list
+            if is_table_clause(cur) and any(
+                re.search(r"\b(?:recipe|workout|itinerary|plan|story|idea|startup|pitch|proposal|outline|risks?|list)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                list_i = next(
+                    (i for i in range(idx - 1, -1, -1) if domains[i] == "list" and not is_table_clause(earlier[i])),
+                    None,
+                )
+                root_i = next(
+                    (i for i, e in enumerate(earlier) if re.search(r"\b(?:recipe|workout|itinerary|plan|story|idea|startup|pitch|proposal|outline)\b", e, re.IGNORECASE)),
+                    None,
+                )
+                if root_i is not None:
+                    deps.append([idx, root_i])
+                if list_i is not None and list_i != root_i:
+                    deps.append([idx, list_i])
+                if root_i is None and list_i is None:
+                    deps.append([idx, idx - 1])
+                continue
+            if re.search(r"\b(?:characters?|cast|moral|suspects?|villains?|protagonists?|antagonists?|clues?)\b", cur_low) and any(
                 re.search(r"\bstory\b", e, re.IGNORECASE) for e in earlier
             ):
                 story_i = next(i for i, e in enumerate(earlier) if re.search(r"\bstory\b", e, re.IGNORECASE))
@@ -493,15 +636,42 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
                 src_i = next(i for i, e in enumerate(earlier) if re.search(r"\b(?:poem|story|essay)\b", e, re.IGNORECASE))
                 deps.append([idx, src_i])
                 continue
+            # Idea/startup/pitch/proposal/plan -> risks/challenges/benefits/milestones
+            if re.search(r"\b(?:risks?|challenges?|benefits?|milestones?|drawbacks?|pros|cons)\b", cur_low) and any(
+                re.search(r"\b(?:idea|startup|pitch|proposal|plan|outline|project)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                src_i = next(i for i, e in enumerate(earlier) if re.search(r"\b(?:idea|startup|pitch|proposal|plan|outline|project)\b", e, re.IGNORECASE))
+                deps.append([idx, src_i])
+                continue
             # Cross-clause context: code -> "how/why it ...", maths -> customer/discount message,
             # email/meeting -> agenda, translate -> "which one / more formal"
             if re.search(r"\b(?:how|why)\s+it\b", cur_low) and any(d == "code" for d in domains[:idx]):
                 src_i = next(i for i, d in enumerate(domains[:idx]) if d == "code")
                 deps.append([idx, src_i])
                 continue
+            if re.search(r"\b(?:total\s+cost|catering\s+cost|per\s+person|per\s+day|per\s+unit)\b", cur_low) and domains[idx] == "maths":
+                cnt_i = next(
+                    (i for i, e in enumerate(earlier) if re.search(r"\b\d+\s+(?:people|guests|attendees|users|members|days|nights|items|hours)\b", e, re.IGNORECASE)),
+                    None,
+                )
+                if cnt_i is not None:
+                    deps.append([idx, cnt_i])
+                    continue
             if re.search(r"\b(?:discount|final\s+price|customer|total\s+amount|telling\s+the)\b", cur_low) and any(d == "maths" for d in domains[:idx]):
                 src_i = next(i for i, d in enumerate(domains[:idx]) if d == "maths")
                 deps.append([idx, src_i])
+                continue
+            if re.search(r"\b(?:reminder|slack)\b", cur_low) and any(
+                re.search(r"\b(?:schedule|offsite|meeting|event|plan|itinerary|cost|catering)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                src_i = next(
+                    i for i, e in enumerate(earlier)
+                    if re.search(r"\b(?:schedule|offsite|meeting|event|plan|itinerary)\b", e, re.IGNORECASE)
+                )
+                deps.append([idx, src_i])
+                math_i = next((i for i, d in enumerate(domains[:idx]) if d == "maths"), None)
+                if math_i is not None and math_i != src_i:
+                    deps.append([idx, math_i])
                 continue
             if re.search(r"\bagenda\b", cur_low) and any(re.search(r"\b(?:email|meeting|review|sprint)\b", e, re.IGNORECASE) for e in earlier):
                 src_i = next(i for i, e in enumerate(earlier) if re.search(r"\b(?:email|meeting|review|sprint)\b", e, re.IGNORECASE))
@@ -511,13 +681,22 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
                 src_i = next(i for i, d in enumerate(domains[:idx]) if d == "translate")
                 deps.append([idx, src_i])
                 continue
-            if re.search(r"\b(?:ingredients?|table)\b", cur_low) and any(
-                re.search(r"\b(?:recipe|workout|itinerary|plan|story|list)\b", e, re.IGNORECASE) for e in earlier
+            if re.search(r"\bingredients?\b", cur_low) and any(
+                re.search(r"\b(?:recipe|plan)\b", e, re.IGNORECASE) for e in earlier
+            ):
+                src_i = next(
+                    (i for i, e in enumerate(earlier) if re.search(r"\b(?:recipe|plan)\b", e, re.IGNORECASE)),
+                    idx - 1,
+                )
+                deps.append([idx, src_i])
+                continue
+            if re.search(r"\btips?\b", cur_low) and any(
+                re.search(r"\b(?:study\s+plan|plan|schedule|workout|itinerary)\b", e, re.IGNORECASE) for e in earlier
             ):
                 src_i = next(
                     i for i, e in enumerate(earlier)
-                    if re.search(r"\b(?:recipe|workout|itinerary|plan|story)\b", e, re.IGNORECASE)
-                ) if any(re.search(r"\b(?:recipe|workout|itinerary|plan|story)\b", e, re.IGNORECASE) for e in earlier) else idx - 1
+                    if re.search(r"\b(?:study\s+plan|plan|schedule|workout|itinerary)\b", e, re.IGNORECASE)
+                )
                 deps.append([idx, src_i])
                 continue
             if re.search(r"\b(?:summary|slack)\b", cur_low) and any(
@@ -549,9 +728,24 @@ def _find_deps(clauses: list[str], domains: list[str]) -> tuple[list[list[int]],
     return [], None
 
 
+_SQL_DB_TABLE_RE = re.compile(
+    r"\b(?:sql|postgres(?:ql)?|mysql|sqlite|database|db|query|select|insert|update|delete|drop|alter|join)\b",
+    re.IGNORECASE,
+)
+
+
 def is_table_clause(text: str) -> bool:
-    """True when a clause requests a Markdown/structured table."""
-    return bool(re.search(r"\btable\b", text or "", re.IGNORECASE))
+    """True when a clause requests a Markdown/structured output table (not a SQL DB table)."""
+    t = text or ""
+    if not re.search(r"\btable\b", t, re.IGNORECASE):
+        return False
+    if _SQL_DB_TABLE_RE.search(t) and not re.search(
+        r"\b(?:markdown\s+table|(?:make|create|draw|build|render|format|show)\s+(?:a|an|the)\s+table)\b",
+        t,
+        re.IGNORECASE,
+    ):
+        return False
+    return True
 
 
 def _has_table_dependent(clauses: list[ClausePlan], deps: list[list[int]], producer_idx: int) -> bool:
@@ -714,10 +908,12 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
             return "hard", "INT8", eq_mt if eq_mt is not None else (80 if slim else 200)
         if re.search(r"\b(?:poem|song)\b", low):
             return "hard", "INT8", eq_mt if eq_mt is not None else (160 if slim else 200)
-        if "story" in low:
+        if "story" in low or "blog" in low or "article" in low or "essay" in low:
             return "hard", "INT8", eq_mt if eq_mt is not None else (450 if slim else 400)
-        if slim and re.search(r"\b(?:workout|recipe)\b", low):
+        if slim and re.search(r"\b(?:workout|recipe|schedule|plan|outline|pitch)\b", low):
             return "hard", "INT8", eq_mt if eq_mt is not None else 280
+        if slim and re.search(r"\b(?:headline|tagline|slogan)\b", low):
+            return "easy", "INT4", eq_mt if eq_mt is not None else 64
         if slim and re.search(r"\b(?:discount|customer)\b", low):
             return "hard", "INT8", eq_mt if eq_mt is not None else 120
         if slim and re.search(r"\b(?:bug\s+report|itinerary)\b", low):
@@ -775,8 +971,12 @@ def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
     if clause_type == "code":
         if "regex" in low:
             return "Return only the regex pattern on one line. No backticks, no explanation, no extra text."
-        if "sql" in low:
+        if "sql" in low or "postgres" in low or "mysql" in low:
             return "Return only the SQL query in one fenced block. No comments or explanation."
+        if "dockerfile" in low:
+            return "Return only the Dockerfile in one fenced block. No commentary."
+        if "yaml" in low or "yml" in low:
+            return "Return only the YAML manifest in one fenced block. No commentary."
         if "bash" in low or "shell" in low:
             return "Return only the shell command in one fenced block. No comments or explanation."
         return "Return only concise code in one fenced block. No docstrings, no comments, no example usage, no explanation."
@@ -963,6 +1163,8 @@ _CODE_INDICATOR_RE = re.compile(
     r"\b(?:const|let|var)\s+\w+\s*=|=>|"
     r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE\s+TABLE)\b|"
     r"\bimport\s+\w+|#!|(?:\bdu|\bls|\bgrep|\bawk|\bsed)\s+-|\bfind\s+\S+|\b(?:git|docker)\s+\w+|\bcurl\s+\S+|"
+    r"^\s*(?:FROM|RUN|EXPOSE|CMD|WORKDIR|COPY)\s+\S+|"
+    r"^\s*(?:apiVersion|kind|metadata|spec)\s*:|"
     r"^\s*\^.*\$|\{[\s\S]{1,}\}|\breturn\s+\S+|print\s*\()",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -1250,17 +1452,29 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
                             if _has_table_dependent(clause_plans, deps, i):
                                 cp["max_tokens"] = max(cp.get("max_tokens", 450), 512)
                 # Refine short dependent instructions with explicit antecedent clarity
+                seen_refined: set[int] = set()
                 for later, earlier in deps:
+                    if later in seen_refined:
+                        continue
                     cp_l = clause_plans[later]
                     low_l = cp_l["text"].lower()
                     if "leaf_text" not in cp_l and is_table_clause(low_l):
-                        cp_l["leaf_text"] = f"Create {cp_l['text'].strip()} using only the details from the context above."
-                    elif "leaf_text" not in cp_l and re.search(r"\b(?:moral|characters?|cast)\b", low_l):
+                        base = cp_l["text"].strip()
+                        lead = base if _INLINE_VERB_START_RE.match(base) else f"Create {base}"
+                        cp_l["leaf_text"] = f"{lead} using only the details from the context above."
+                        seen_refined.add(later)
+                    elif "leaf_text" not in cp_l and re.search(r"\b(?:moral|characters?|cast|suspects?|villains?|clues?)\b", low_l):
                         cp_l["leaf_text"] = f"{cp_l['text'].strip()} (from the story above)"
+                        seen_refined.add(later)
                     elif "leaf_text" not in cp_l and re.search(r"\bsubject\s+line\b", low_l):
                         cp_l["leaf_text"] = "Write one concise email subject line for the email above."
+                        seen_refined.add(later)
                     elif "leaf_text" not in cp_l and re.search(r"\bquiz\s+question\b", low_l):
                         cp_l["leaf_text"] = "Write one concise quiz question based on the summary above."
+                        seen_refined.add(later)
+                    elif "leaf_text" not in cp_l and re.search(r"\b(?:headline|tagline|slogan)\b", low_l):
+                        cp_l["leaf_text"] = f"{cp_l['text'].strip()} (based on the text above)"
+                        seen_refined.add(later)
                 return RulePlan(
                     decision="split",
                     clauses=clause_plans,
@@ -1339,7 +1553,7 @@ _LEADING_TASK_VERB_RE = re.compile(
     r"^(?:please\s+|can\s+you\s+|could\s+you\s+|also\s*,?\s*)?"
     r"(?:write|create|list\s+out|list|give\s+me|give|explain|summari[sz]e|describe|"
     r"calculate|compute|convert|translate|find|count|generate|compose|draft|"
-    r"outline|tell\s+me|show\s+me|build)\s+",
+    r"outline|plan|make|add|tell\s+me|show\s+me|build)\s+",
     re.IGNORECASE,
 )
 
@@ -1362,7 +1576,7 @@ _DANGLING_LABEL_WORDS = frozenset(
 def _short_clause_label(clause_text: str, max_words: int = 8) -> str:
     short = _LEADING_TASK_VERB_RE.sub("", clause_text.strip()).strip(" .,:;")
     if _flag_on("ROUGE_PLAN_SLIM"):
-        short = re.sub(r"^(?:a|an)\s+table\s+(?:about|of|for)\s+", "", short, flags=re.IGNORECASE)
+        short = re.sub(r"^(?:a|an)\s+table\s+(?:about|of|for|with|showing|mapping)\s+", "", short, flags=re.IGNORECASE)
         short = re.sub(r"\s+such\s+as\b.*$", "", short, flags=re.IGNORECASE)
     if not short:
         short = clause_text.strip(" .,:;")
@@ -1375,11 +1589,15 @@ def _short_clause_label(clause_text: str, max_words: int = 8) -> str:
 
 def _detect_code_lang(clause_text: str) -> str:
     low = clause_text.lower()
-    if "python" in low:
+    if "dockerfile" in low:
+        return "dockerfile"
+    if "yaml" in low or "yml" in low:
+        return "yaml"
+    if "python" in low or "pytest" in low or "pydantic" in low:
         return "python"
     if "javascript" in low or "js " in low:
         return "javascript"
-    if "sql" in low:
+    if "sql" in low or "postgres" in low or "mysql" in low or "sqlite" in low:
         return "sql"
     if "bash" in low or "shell" in low:
         return "bash"
