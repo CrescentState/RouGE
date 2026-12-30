@@ -609,7 +609,7 @@ def downstream_requirements_hint(
             f"(do NOT output the follow-up table itself): {'; '.join(table_deps)}."
         )
     return (
-        f"Requirements: Write a complete story (180-240 words) with a clear beginning, climb/climax, and ending. "
+        f"Requirements: Write a complete story (180-260 words) with a clear beginning, climb/climax, and ending. "
         f"Feature 3 distinct named characters (introduced together in the opening paragraph), "
         f"{attr_clause}. Do NOT write any list, table, or moral after the story."
     )
@@ -637,7 +637,7 @@ def _route_and_budget(text: str, domain: str) -> tuple[str, str, int]:
         if re.search(r"\b(?:poem|song)\b", low):
             return "hard", "INT8", 160 if slim else 200
         if "story" in low:
-            return "hard", "INT8", 280 if slim else 400
+            return "hard", "INT8", 450 if slim else 400
         if slim and re.search(r"\b(?:workout|recipe)\b", low):
             return "hard", "INT8", 280
         if slim and re.search(r"\b(?:discount|customer)\b", low):
@@ -706,7 +706,7 @@ def slim_leaf_system_prompt(clause_type: str, clause_text: str = "") -> str:
         return "Translate accurately into ALL requested target language(s), clearly labeled. Output only the translation(s) with no source-language words left untranslated."
     if clause_type == "creative":
         if "story" in low:
-            return "Write a concise, complete story (130-190 words) with named human characters and a clear beginning, climax, and ending. No title or intro."
+            return "Write a complete story (180-260 words) with named human characters and a clear beginning, climax, and ending. No title or intro."
         if "haiku" in low:
             return "Write only a 3-line haiku (5-7-5 syllables). No title or explanation."
         if "limerick" in low:
@@ -1124,7 +1124,7 @@ def rules_plan(prompt: str, classification: Any = None) -> Optional[RulePlan]:
                     for i, cp in enumerate(clause_plans):
                         if cp["type"] == "creative" and "story" in cp["text"].lower():
                             if _has_table_dependent(clause_plans, deps, i):
-                                cp["max_tokens"] = max(cp.get("max_tokens", 280), 400)
+                                cp["max_tokens"] = max(cp.get("max_tokens", 450), 512)
                 # Refine short dependent instructions with explicit antecedent clarity
                 for later, earlier in deps:
                     cp_l = clause_plans[later]

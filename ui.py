@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 import streamlit as st
+
+# Keep UI comparisons reproducible by default (matches benchmark temp=0, seed=0).
+os.environ.setdefault("ROUGE_TEMPERATURE", "0")
+os.environ.setdefault("ROUGE_SEED", "0")
 
 from benchmark import (
     BenchmarkOutcome,
@@ -337,7 +342,8 @@ _vram_text = (
 st.markdown(
     f"**Hardware Status:** NVIDIA GPU | "
     f"**Free VRAM:** {_vram_text} | "
-    f"**Context:** `{CONTEXT_SIZE} tokens`"
+    f"**Context:** `{CONTEXT_SIZE} tokens` | "
+    f"**Sampling:** `temp={os.environ['ROUGE_TEMPERATURE']}, seed={os.environ['ROUGE_SEED']}`"
 )
 st.divider()
 
