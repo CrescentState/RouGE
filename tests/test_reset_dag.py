@@ -144,6 +144,12 @@ def test_downstream_requirements_and_table_chain(monkeypatch) -> None:
     plain_story = rpb.rules_plan("create a short story based on hill climbing and list out the characters.")
     assert plain_story is not None and plain_story["clauses"][0]["max_tokens"] == 450
     assert "180-260 words" in rpb.slim_leaf_system_prompt("creative", plain_story["clauses"][0]["text"])
+    assert "3 distinct named characters" in rpb.downstream_requirements_hint(
+        plain_story["clauses"], plain_story["deps"], 0
+    )
+    family_story = rpb.rules_plan("create a story about a family of 4 members and list the characters in it.")
+    assert family_story is not None
+    assert rpb.downstream_requirements_hint(family_story["clauses"], family_story["deps"], 0) == ""
     assert "complete Markdown table" in rpb.slim_leaf_system_prompt("list", plan["clauses"][2]["text"])
 
     ok_bad, why = rpb.check_leaf_output(plan["clauses"][2]["text"], "| Name | Eyes | Nose | Hair |\n|---|---|---|---|\n| John | | | |", "list")

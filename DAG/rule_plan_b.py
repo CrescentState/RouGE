@@ -589,6 +589,18 @@ def downstream_requirements_hint(
     # or extracts explicit attributes (simple list/moral/quiz DAGs stay compact).
     table_deps = [d for d in dependents if is_table_clause(d)]
     if not table_deps:
+        # Even without a table, if a downstream leaf asks for plural characters/cast,
+        # tell the story producer so it does not default to a solo protagonist.
+        asks_plural_chars = any(
+            re.search(r"\b(?:characters|cast|people|members)\b", d, re.IGNORECASE)
+            for d in dependents
+        )
+        producer_text = clauses[producer_idx]["text"]
+        already_counted = bool(
+            re.search(r"\b(?:of\s+\d+|\d+\s+(?:members?|characters?|friends?|siblings?))\b", producer_text, re.IGNORECASE)
+        )
+        if asks_plural_chars and not already_counted:
+            return "Requirements: Feature 3 distinct named characters in the story. Do NOT write the character list or moral after the story."
         return ""
     attrs = ""
     for td in table_deps:
