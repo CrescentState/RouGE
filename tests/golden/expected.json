@@ -224,12 +224,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -242,12 +242,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -260,12 +260,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -278,12 +278,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -296,12 +296,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -314,12 +314,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -476,12 +476,12 @@
         "extraction"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -512,12 +512,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -530,12 +530,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -677,12 +677,12 @@
         "code_generation"
       ],
       "aggregate_label": "complex",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -835,15 +835,15 @@
         "extraction"
       ],
       "aggregate_label": "mixed_intent",
-      "route": "INT8:int8_fallback",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "int8_fallback"
+          "leaf"
         ]
       ],
-      "planned_llm_calls": 2
+      "planned_llm_calls": 1
     },
     "SEG-2": {
       "clauses": [
@@ -871,12 +871,12 @@
         "extraction"
       ],
       "aggregate_label": "mixed_intent",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
@@ -891,21 +891,21 @@
         "unknown"
       ],
       "aggregate_label": "mixed_intent",
-      "route": "INT8:breakeven_direct",
+      "route": "INT8:leaf",
       "dag_shape": [
         [
           "root",
           "INT8",
-          "breakeven_direct"
+          "leaf"
         ]
       ],
       "planned_llm_calls": 1
     }
   },
   "_meta": {
-    "reason": "Enrich prototype_bank.json to 128 balanced anchors per class (512 total); SEG-2 clause labels only, frozen section unchanged",
-    "commit": "5980589",
-    "updated_at": "2026-12-30T00:37:39.366091+00:00",
+    "reason": "Remove INT4 LLM DAG planner and parse-breakeven gate; rule-based DAG only",
+    "commit": "8c6f905",
+    "updated_at": "2026-12-30T03:18:22.739693+00:00",
     "flags_off": true,
     "prompt_count": 46
   }

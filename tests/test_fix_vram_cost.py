@@ -66,14 +66,7 @@ def test_six_clause_prompt_makes_zero_planner_calls_when_on(monkeypatch) -> None
     monkeypatch.delenv("ROUGE_PARALLEL_SLOTS", raising=False)
     monkeypatch.setattr(decomp_mod, "get_free_vram_mb", lambda: 6000.0)
 
-    planner_calls = 0
-
-    def _fail_if_called(*args, **kwargs):
-        nonlocal planner_calls
-        planner_calls += 1
-        raise AssertionError("Planner must not be called for >4 clauses")
-
-    monkeypatch.setattr(decomp_mod, "call_int4_engine", _fail_if_called)
+    assert not hasattr(decomp_mod, "call_int4_engine")
     monkeypatch.setattr(
         decomp_mod,
         "generate_int8",
@@ -105,5 +98,4 @@ def test_six_clause_prompt_makes_zero_planner_calls_when_on(monkeypatch) -> None
         original_full_prompt=node.text,
         clause_texts=clauses,
     )
-    assert planner_calls == 0
     assert res.resolved_via == "int8_fallback"

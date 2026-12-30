@@ -1,17 +1,20 @@
 """
 decompose.py
 
-Phase 3: Recursive VRAM-Gated Decomposition (core contribution of DAG-C).
+Phase 3: Rule-based VRAM-Gated Decomposition.
 
-Wired up to Person B's Contract 3 FastAPI server:
-  - `call_int4_engine`   -> real outgoing HTTP call to /generate (INT4)
-  - `call_int8_engine`   -> real fallback HTTP call to /generate (INT8)
-  - `get_free_vram_mb`   -> live query to /telemetry (RTX 5050 PyNVML)
+The legacy INT4 LLM DAG planner (GBNF JSON parse / repair / circuit breaker)
+has been removed in favor of deterministic rule-based DAG creation
+(`deterministic_clause_plan` and `DAG/rule_plan_b.py`).
+
+Wired up to the FastAPI server:
+  - `generate_int4` / `generate_int8` -> outgoing HTTP calls to /generate
+  - `call_int8_engine`                -> fallback HTTP call to /generate (INT8)
+  - `get_free_vram_mb`                -> live query to /telemetry (PyNVML)
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -30,7 +33,7 @@ from classifier import (
     starts_with_task_verb,
 )
 from Setup.generation import CONTEXT_SIZE
-from .dag_models import DagNode, ValidatedDag, validate_dag_response
+from .dag_models import DagNode
 
 logger = logging.getLogger(__name__)
 
@@ -155,61 +158,8 @@ def has_vram_headroom(required_mb: float, safety_margin_mb: float = 512) -> bool
 
 
 # --------------------------------------------------------------------------- #
-# Engine HTTP Calls (Contract 3 / Fallback)
+# Engine HTTP Calls (Execution / Fallback)
 # --------------------------------------------------------------------------- #
-
-INT4_DAG_SYSTEM_PROMPT = (
-    "Split the user request into a minimal JSON DAG of imperative tasks. "
-    "Keep every explicit deliverable, never add background work, and never repeat the "
-    "parent. Sequential work gets an edge from producer to consumer. Mark a task atomic "
-    "when it can be answered directly. Node texts must be specific to the request.\n"
-    "Schema (JSON only, no prose):\n"
-    '{"nodes": [{"node_id": "n0", "text": "imp_first_task", "intent_type": "simple", '
-    '"token_length": 6, "atomic": true}, {"node_id": "n1", "text": "imp_second_task", '
-    '"intent_type": "simple", "token_length": 6, "atomic": true}], '
-    '"edges": [{"from": "n0", "to": "n1"}]}\n'
-    "intent_type is simple, complex, or mixed_intent. atomic is true or false."
-)
-
-# GBNF grammar for the planner answer: a compact DAG object with no prose or
-# markdown fences, so the parse call can run with a tight token cap.
-DAG_JSON_GRAMMAR = r"""
-root    ::= "{" ws "\"nodes\"" ws ":" ws nodes ws "," ws "\"edges\"" ws ":" ws edges ws "}"
-nodes   ::= "[" ws node (ws "," ws node)* ws "]"
-node    ::= "{" ws "\"node_id\"" ws ":" ws string ws "," ws "\"text\"" ws ":" ws string ws "," ws "\"intent_type\"" ws ":" ws intent ws "," ws "\"token_length\"" ws ":" ws integer ws "," ws "\"atomic\"" ws ":" ws boolean ws "}"
-edges   ::= "[" ws (edge (ws "," ws edge)*)? ws "]"
-edge    ::= "{" ws "\"from\"" ws ":" ws string ws "," ws "\"to\"" ws ":" ws string ws "}"
-intent  ::= "\"simple\"" | "\"complex\"" | "\"mixed_intent\""
-boolean ::= "true" | "false"
-integer ::= [0-9]+
-string  ::= "\"" char* "\""
-char    ::= [^"\\] | "\\" ["\\/bfnrt]
-ws      ::= [ \t\n]*
-"""
-
-# Compact DAG JSON: 4 nodes with short texts fit comfortably in 192 tokens.
-DAG_PARSE_MAX_TOKENS = 192
-# Fixed cost of one planning call: the static directive plus the JSON answer.
-# A prompt smaller than this cannot win back the parse overhead, so
-# pipeline.py answers it monolithically (break-even check).
-PARSE_OVERHEAD_TOKENS = estimate_tokens(INT4_DAG_SYSTEM_PROMPT) + DAG_PARSE_MAX_TOKENS
-
-
-_GENERIC_TASK_MARKERS = (
-    "specific_first_task_from_user_request",
-    "specific_dependent_task_from_user_request",
-    "imp_first_task",
-    "imp_second_task",
-    "requested deliverable",
-    "first task",
-    "dependent task",
-    "next task",
-)
-_ATOMIC_ARTIFACT_TASK = re.compile(
-    r"\b(?:write|create|compose|draft|tell|give)\b.*"
-    r"\b(?:story|poem|letter|email|essay|article|dialogue|script)\b",
-    re.IGNORECASE,
-)
 
 FALLBACK_SYSTEM_PROMPT = (
     "Answer every explicit part of the original user request in one coherent, "
@@ -235,99 +185,6 @@ def get_fallback_system_prompt() -> str:
         return FALLBACK_SYSTEM_PROMPT_CLEAN
     return FALLBACK_SYSTEM_PROMPT
 FALLBACK_MAX_TOKENS = 1024
-# Mixed-intent nodes are capped at this many essential sub-tasks. Mixed
-# prompts that combine two deliverables (e.g. summarize + code) rarely need
-# more than two; the planner overshoots on compound rewrites, which inflates
-# leaf + synthesis cost. Simple/complex nodes keep the planner default.
-MIXED_MAX_CHILDREN = 2
-
-
-def _extract_json_payload(raw_text: str) -> dict:
-    """Parse JSON from raw planner output, tolerating markdown fences,
-    surrounding prose, and nested objects (balanced-brace scan)."""
-    text = raw_text.strip()
-    fence = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
-    if fence:
-        text = fence.group(1)
-    start = text.find("{")
-    if start < 0:
-        return json.loads(text)  # no object: surface the decode error
-    depth = 0
-    in_string = False
-    escaped = False
-    for index in range(start, len(text)):
-        char = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                in_string = False
-        elif char == '"':
-            in_string = True
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return json.loads(text[start : index + 1])
-    return json.loads(text)  # unbalanced: surface the decode error
-
-
-def call_int4_engine(
-    node_text: str,
-    node_id: str,
-    request_id: Optional[str] = None,
-    max_children: int = 0,
-) -> dict:
-    """
-    Calls the INT4 model over HTTP to decompose a complex/mixed node into a sub-DAG.
-    """
-    prompt_text = node_text
-    if max_children > 0:
-        prompt_text = (
-            f"{node_text}\n\nCreate one sub-task per explicit deliverable "
-            f"(no more than {max_children})."
-        )
-    payload = {
-        "request_id": request_id or f"decompose:{node_id}",
-        "baseline_mode": "VRAM-gated",
-        "prompt": prompt_text,
-        "engine": "INT4",
-        "system_prompt": INT4_DAG_SYSTEM_PROMPT,
-        # Grammar-constrained JSON + tight cap: no prose, no markdown fences,
-        # no runaway planning output.
-        "grammar": DAG_JSON_GRAMMAR,
-        "max_tokens": DAG_PARSE_MAX_TOKENS,
-    }
-    temperature = _env_float("ROUGE_TEMPERATURE")
-    seed = _env_int("ROUGE_SEED")
-    if temperature is not None:
-        payload["temperature"] = temperature
-    if seed is not None:
-        payload["seed"] = seed
-
-    _record_llm_call("planner")
-    resp = requests.post(f"{API_URL}/generate", json=payload, timeout=60)
-    resp.raise_for_status()
-    data = resp.json()
-    raw_response = data["response"]
-    _record_llm_tokens(
-        int(data.get("input_tokens", 0)),
-        int(data.get("generated_tokens", 0)),
-        "planner",
-    )
-
-    # Parse and wrap into the Contract 3 Int4Response schema expected by dag_models.py
-    dag_dict = _extract_json_payload(raw_response)
-
-    return {
-        "status": 200,
-        "model": "qwen2.5-1.5b-int4",
-        "clause_id": node_id,
-        "dag": dag_dict,
-    }
 
 
 @dataclass
@@ -696,107 +553,6 @@ def deterministic_two_clause_plan(
     return first.strip(" ,;."), second.strip(), bool(second_deps)
 
 
-class DagCoverageError(ValueError):
-    """A parsed DAG omitted (or mistyped) an instruction clause."""
-
-
-_COVERAGE_TOKEN = re.compile(r"[a-z0-9_]+")
-_COVERAGE_STOPWORDS = frozenset(
-    {
-        "the", "and", "with", "from", "that", "this", "these", "those",
-        "then", "first", "second", "next", "also", "into", "over", "your",
-        "you", "for", "are", "was", "were", "has", "have", "had", "its",
-    }
-)
-_COVERAGE_MIN_SCORE = 0.15
-
-
-def _content_tokens(text: str) -> set[str]:
-    return {
-        token
-        for token in _COVERAGE_TOKEN.findall(text.lower())
-        if len(token) > 2 and token not in _COVERAGE_STOPWORDS
-    }
-
-
-def _coverage_score(clause: str, node_text: str) -> float:
-    clause_tokens = _content_tokens(clause)
-    node_tokens = _content_tokens(node_text)
-    if not clause_tokens or not node_tokens:
-        return 0.0
-    return len(clause_tokens & node_tokens) / min(
-        len(clause_tokens), len(node_tokens)
-    )
-
-
-def _dominant_clause_type(classification) -> str:
-    types = {clause.task_type for clause in classification.clauses}
-    if len(types) == 1:
-        return next(iter(types))
-    return "mixed"
-
-
-def _validate_clause_coverage(
-    source_texts: list[str],
-    source_types: list[str],
-    nodes: list[DagNode],
-    classifications: dict,
-) -> dict[str, int]:
-    """Map every original clause to one parsed node or raise coverage error.
-
-    Matching is intentionally conservative: a node can cover a clause only
-    when its re-classified task type agrees (unless the clause is unknown)
-    and their content words overlap. A code-generation clause therefore
-    cannot be covered by an extraction node that merely mentions error types.
-    """
-    if len(source_texts) < 2:
-        # A single complex clause may legitimately be split into sub-tasks;
-        # there is no independent deliverable to lose.
-        return {}
-    pairs: list[tuple[float, int, str]] = []
-    for clause_index, clause_text in enumerate(source_texts):
-        expected = (
-            source_types[clause_index]
-            if clause_index < len(source_types)
-            else "unknown"
-        )
-        for node in nodes:
-            actual = _dominant_clause_type(classifications[node.node_id])
-            # Code is the one type where a lexical near-match is not enough:
-            # an extraction node that mentions errors cannot replace a missing
-            # script-writing deliverable. Other types only need a real lexical
-            # match because short parser paraphrases are often mistyped.
-            if expected == "code_generation" and actual != "code_generation":
-                continue
-            score = _coverage_score(clause_text, node.text)
-            if score >= _COVERAGE_MIN_SCORE:
-                pairs.append((score, clause_index, node.node_id))
-    pairs.sort(reverse=True)
-    mapped_nodes: set[str] = set()
-    mapped_clauses: dict[int, str] = {}
-    node_to_clause: dict[str, int] = {}
-    for _score, clause_index, node_id in pairs:
-        if clause_index in mapped_clauses or node_id in mapped_nodes:
-            continue
-        mapped_clauses[clause_index] = node_id
-        mapped_nodes.add(node_id)
-        node_to_clause[node_id] = clause_index
-    missing = [
-        index for index in range(len(source_texts)) if index not in mapped_clauses
-    ]
-    if missing:
-        details = [
-            f"#{index + 1} ({source_types[index] if index < len(source_types) else 'unknown'}): "
-            f"{source_texts[index][:80]}"
-            for index in missing
-        ]
-        raise DagCoverageError(
-            "coverage validation failed; no matching DAG node for clause(s): "
-            + "; ".join(details)
-        )
-    return node_to_clause
-
-
 def _int8_fallback(
     result: "DecompNode",
     original_full_prompt: str,
@@ -968,13 +724,10 @@ def decompose(
         result.resolved_via = "leaf"
         return result
 
-    # The classifier already knows the split; build that DAG directly instead
-    # of paying for an INT4 parse call.
+    # Rule-based deterministic clause DAG only (INT4 LLM DAG decider removed).
     if _enabled("ROUGE_DETERMINISTIC_DAG"):
         plan = deterministic_clause_plan(node.text)
         if plan is not None:
-            # Task types per split clause come from the segmentation-time
-            # classification (clause_task_types); skip re-classifying.
             task_types = (
                 list(result.clause_task_types)
                 if len(result.clause_task_types) >= len(plan)
@@ -1005,9 +758,10 @@ def decompose(
                 )
             except Exception as exc:
                 result.children = []
-                print(
-                    f"[WARN] deterministic clause DAG failed ({exc}); "
-                    "using the planner."
+                logger.warning(
+                    "deterministic clause DAG failed for %s (%s); answering directly as leaf.",
+                    node.node_id,
+                    exc,
                 )
             else:
                 result.resolved_via = "decomposed"
@@ -1032,238 +786,11 @@ def decompose(
             result,
             original_full_prompt,
             pipeline_id,
-            "more than 4 clauses exceeds DagPayload max_length=4; skipping planner",
+            "more than 4 clauses exceeds DagPayload max_length=4; using monolithic fallback",
         )
 
-    if tracker["used"] >= tracker["limit"]:
-        tracker["capped"].append(node.node_id)
-        result.resolved_via = "leaf"
-        return result
-    tracker["used"] += 1
-
-    # Mixed-intent nodes ask the planner for at most MIXED_MAX_CHILDREN
-    # essential sub-tasks to keep the leaf + synthesis footprint small.
-    mixed_cap = MIXED_MAX_CHILDREN if (
-        node.intent_type == "mixed_intent" or task_type == "mixed"
-    ) else 0
-    effective_max_children = max_children if max_children > 0 else mixed_cap
-
-    def _validate_plan(raw_response: dict) -> ValidatedDag:
-        plan = validate_dag_response(raw_response)
-        parent_text = " ".join(node.text.lower().split())
-        if any(" ".join(child.text.lower().split()) == parent_text for child in plan.nodes):
-            raise ValueError("decomposition repeated the parent task")
-        if any(
-            marker in child.text.lower()
-            for child in plan.nodes
-            for marker in _GENERIC_TASK_MARKERS
-        ):
-            raise ValueError("decomposition produced generic placeholder task text")
-        return plan
-
-    try:
-        raw_response = call_int4_engine(
-            node.text,
-            node.node_id,
-            request_id=f"{pipeline_id}:decompose:{node.node_id}",
-            max_children=effective_max_children,
-        )
-        validated: ValidatedDag = _validate_plan(raw_response)
-        tracker["fail_streak"] = 0
-    except Exception as first_error:
-        # One bounded repair attempt: show the planner its error and ask for
-        # corrected JSON only. Repair calls consume budget like any planning
-        # call, so worst case stays at 2x the attempt budget.
-        repair_ok = False
-        failure = str(first_error)
-        if tracker["used"] < tracker["limit"]:
-            tracker["used"] += 1
-            try:
-                retry_response = call_int4_engine(
-                    f"{node.text}\n\nYour previous output was invalid "
-                    f"({first_error}). Respond with ONLY the corrected JSON object.",
-                    node.node_id,
-                    request_id=f"{pipeline_id}:repair:{node.node_id}",
-                    max_children=effective_max_children,
-                )
-                validated = _validate_plan(retry_response)
-                tracker["fail_streak"] = 0
-                repair_ok = True
-            except Exception as repair_error:
-                failure = str(repair_error)
-        else:
-            failure = f"{failure} (repair skipped: planning budget exhausted)"
-        if not repair_ok:
-            tracker["fail_streak"] += 1
-            if tracker["fail_streak"] >= MAX_CONSECUTIVE_PLANNING_FAILURES:
-                # Circuit breaker: the planner is stuck (e.g. repeating the
-                # parent task every level). Answer this node as a plain leaf
-                # instead of burning another full INT8 fallback call.
-                tracker["breaker"].append(node.node_id)
-                result.resolved_via = "leaf"
-                result.failure_reason = (
-                    f"planning circuit breaker after {tracker['fail_streak']} "
-                    f"consecutive failures: {failure}"
-                )
-                logger.warning(
-                    "planning circuit breaker for %s after %d failures: %s",
-                    node.node_id,
-                    tracker["fail_streak"],
-                    failure,
-                )
-                return result
-            # Malformed JSON, cycles, duplicate nodes, or a failed repair:
-            # answer the full original prompt monolithically. A partial DAG
-            # must never silently drop a deliverable.
-            return _int8_fallback(
-                result, original_full_prompt, pipeline_id, failure
-            )
-
-    node_by_id = {n.node_id: n for n in validated.nodes}
-    prefix = f"{node.node_id}_"
-    incoming: dict[str, list[str]] = {child_id: [] for child_id in node_by_id}
-    for edge in validated.edges:
-        incoming[edge.to].append(f"{prefix}{edge.from_}")
-
-    # Classify parsed nodes before executing anything: coverage validation
-    # needs their types, and a dropped/mistyped deliverable must trigger the
-    # monolithic fallback before any leaf call is spent.
-    child_classifications = {
-        child_id: classify(
-            node_by_id[child_id].text,
-            prompt_id=f"{pipeline_id}:{node.node_id}:{child_id}",
-        )
-        for child_id in validated.topo_order
-    }
-    try:
-        coverage = _validate_clause_coverage(
-            result.clause_texts,
-            result.clause_task_types,
-            validated.nodes,
-            child_classifications,
-        )
-    except DagCoverageError as coverage_error:
-        return _int8_fallback(
-            result, original_full_prompt, pipeline_id, str(coverage_error)
-        )
-    logger.info(
-        "DAG coverage validation passed node=%s clauses=%d mapped_nodes=%s",
-        node.node_id,
-        len(result.clause_texts),
-        coverage,
-    )
-
-    fallback_payload = next(
-        (payload for payload in result.clause_payloads if payload), ""
-    )
-    for child_id in validated.topo_order:
-        child_node = node_by_id[child_id]
-        child_classification = child_classifications[child_id]
-        clause_index = coverage.get(child_id)
-        if clause_index is not None:
-            # The planner's text is a paraphrase. Restore the exact clause the
-            # classifier typed so the instruction, task type, payload, and
-            # engine routing all stay grounded in the user's request.
-            original_text = result.clause_texts[clause_index]
-            task_type_i = (
-                result.clause_task_types[clause_index]
-                if clause_index < len(result.clause_task_types)
-                else "unknown"
-            )
-            payload_i = (
-                result.clause_payloads[clause_index]
-                if clause_index < len(result.clause_payloads)
-                else fallback_payload
-            )
-            clause_tokens = estimate_tokens(original_text)
-            if clause_index < len(result.clause_entropies):
-                child_entropy = result.clause_entropies[clause_index]
-            else:
-                child_entropy = escalate(
-                    base_entropy_of(task_type_i), clause_tokens
-                )
-            child_intent = "complex" if child_entropy == "high" else "simple"
-            clause_types = [task_type_i]
-            child_clause_entropies = [child_entropy]
-            child_clause_texts = [original_text]
-            child_clause_payloads = [payload_i]
-            atomic = True
-            child_node = child_node.model_copy(
-                update={
-                    "node_id": f"{node.node_id}_{child_node.node_id}",
-                    "text": original_text,
-                    "intent_type": child_intent,
-                    "token_length": clause_tokens,
-                    "atomic": atomic,
-                    "payload": payload_i,
-                    "payload_token_count": (
-                        estimate_tokens(payload_i) if payload_i else 0
-                    ),
-                }
-            )
-        else:
-            # Dominant clause task type for engine routing downstream. Mixed
-            # multi-clause children route to INT8 (safe default).
-            clause_types = [
-                clause.task_type for clause in child_classification.clauses
-            ] or ["unknown"]
-            # Content artifacts are useful leaf outputs, not planning
-            # containers. Small planners otherwise tend to split a short story
-            # into redundant introduction/body/conclusion nodes and lose the
-            # requested artifact.
-            atomic = child_node.atomic or bool(
-                _ATOMIC_ARTIFACT_TASK.search(child_node.text)
-            )
-            child_node = child_node.model_copy(
-                update={
-                    "node_id": f"{node.node_id}_{child_node.node_id}",
-                    "intent_type": child_classification.aggregate_label,
-                    "token_length": sum(
-                        clause.token_count for clause in child_classification.clauses
-                    ),
-                    "atomic": atomic,
-                    "payload": child_node.payload or fallback_payload,
-                }
-            )
-            child_clause_entropies = [
-                clause.base_entropy for clause in child_classification.clauses
-            ]
-            child_clause_texts = [
-                clause.text for clause in child_classification.clauses
-            ]
-            child_clause_payloads = [
-                clause.payload for clause in child_classification.clauses
-            ]
-        child_task_type = (
-            clause_types[0] if len(set(clause_types)) == 1 else "mixed"
-        )
-        child_result = decompose(
-            child_node,
-            depth + 1,
-            original_full_prompt,
-            pipeline_id=pipeline_id,
-            inherited_dependencies=list(
-                dict.fromkeys([*result.dependencies, *incoming[child_id]])
-            ),
-            task_type=child_task_type,
-            attempt_tracker=tracker,
-            max_children=effective_max_children,
-            clause_task_types=clause_types,
-            clause_entropies=child_clause_entropies,
-            clause_texts=child_clause_texts,
-            clause_payloads=child_clause_payloads,
-        )
-        result.children.append(child_result)
-        logger.info(
-            "DAG node=%s task_type=%s intent=%s atomic=%s payload_tokens=%d",
-            child_result.node_id,
-            child_result.task_type,
-            child_result.intent_type,
-            child_result.atomic,
-            child_result.payload_token_count,
-        )
-
-    result.resolved_via = "decomposed"
+    # No rule-based split matched: answer directly as a leaf (zero LLM planner calls).
+    result.resolved_via = "leaf"
     return result
 
 

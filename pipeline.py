@@ -24,15 +24,11 @@ from classifier import (
 from DAG.dag_models import DagNode
 from Setup.generation import CONTEXT_SIZE
 from DAG.decompose import (
-    DAG_PARSE_MAX_TOKENS,
-    INT4_DAG_SYSTEM_PROMPT,
     DecompNode,
     FALLBACK_MAX_TOKENS,
     FALLBACK_SYSTEM_PROMPT,
     FALLBACK_SYSTEM_PROMPT_CLEAN,
     get_fallback_system_prompt,
-    MIXED_MAX_CHILDREN,
-    PARSE_OVERHEAD_TOKENS,
     GenerationResult,
     TokenCountResult,
     count_int8_tokens,
@@ -1291,40 +1287,9 @@ def set_energy_cost_model(model: EnergyCostModel) -> None:
     ENERGY_MODEL = model
 
 
-def _planner_energy_joules() -> float:
-    """Static directive prefill plus the JSON answer budget."""
-    return (
-        estimate_tokens(INT4_DAG_SYSTEM_PROMPT) * ENERGY_MODEL.prefill_j_per_token
-        + DAG_PARSE_MAX_TOKENS * ENERGY_MODEL.decode_j_per_token
-    )
-
-
-def _direct_answer_energy_joules(prompt_tokens: int) -> float:
-    """Prefill the prompt once plus a plausible monolithic answer."""
-    expected_output = min(max(prompt_tokens, 32), BREAKEVEN_MAX_TOKENS)
-    return (
-        prompt_tokens * ENERGY_MODEL.prefill_j_per_token
-        + expected_output * ENERGY_MODEL.decode_j_per_token
-    )
-
-
 def _below_parse_breakeven(root: DagNode) -> bool:
-    """True when a parse call costs more energy than the prompt is worth.
-
-    A planning call spends its static directive (INT4_DAG_SYSTEM_PROMPT) plus
-    the JSON answer budget before any leaf runs. The comparison uses live
-    J/token constants (prefill vs decode), so a calibration run can move the
-    threshold without touching this code.
-    """
-    if not _switch("ROUGE_BREAKEVEN"):
-        return False
-    if not needs_further_decomposition(root):
-        return False
-    if _switch("ROUGE_DETERMINISTIC_DAG") and deterministic_clause_plan(root.text):
-        # The split comes straight from segmentation: there is no planning
-        # call to amortize, so the parse-overhead argument does not apply.
-        return False
-    return _direct_answer_energy_joules(root.token_length) <= _planner_energy_joules()
+    """No INT4 LLM planner exists anymore, so there is zero parse overhead."""
+    return False
 
 
 def _direct_answer(
@@ -1916,10 +1881,7 @@ def run_pipeline(
             clause_texts=[clause.text for clause in classification.clauses],
             clause_payloads=[clause.payload for clause in classification.clauses],
             max_children=(
-                min(
-                    max(MIXED_MAX_CHILDREN, len(classification.clauses)),
-                    MAX_EXECUTABLE_LEAVES,
-                )
+                min(len(classification.clauses), MAX_EXECUTABLE_LEAVES)
                 if root_task_type == "mixed"
                 or root.intent_type == "mixed_intent"
                 else 0
@@ -1938,11 +1900,6 @@ def run_pipeline(
         warnings.append(
             f"Planning budget exhausted; {len(attempt_tracker['capped'])} "
             "node(s) answered directly without further decomposition."
-        )
-    if attempt_tracker["breaker"]:
-        warnings.append(
-            f"Planning circuit breaker routed {len(attempt_tracker['breaker'])} "
-            "node(s) straight to leaves after repeated planner failures."
         )
     task_results: list[TaskResult] = []
     executable_nodes = _executable_nodes(tree)
