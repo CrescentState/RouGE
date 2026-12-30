@@ -904,10 +904,11 @@ def _rule_plan_hook(
                 or fail_reason in {"empty_output", "meta_text", "no_valid_code"}
                 or fail_reason.startswith("list_items=")
                 or fail_reason.startswith("table_")
+                or (eq_caps and fail_reason.startswith("words="))
             )
             if should_retry:
                 retries, retry_tok = retries + 1, retry_tok + gen.generated_tokens
-                sh = mod.constraint_hint(txt, stronger=True) if eng == "INT8" else hint
+                sh = mod.constraint_hint(txt, stronger=True) if (eng == "INT8" or fail_reason.startswith("words=")) else hint
                 rprompt = f"{core_prompt}\n{sh}" if sh else core_prompt
                 eng, gen = "INT8", generate_int8(rprompt, request_id=f"{run_id}:rp_{i}:retry", system_prompt=sp, max_tokens=mt, purpose="leaf")
                 if not mod.check_leaf_output(txt, gen.response, c["type"])[0]:
@@ -916,6 +917,21 @@ def _rule_plan_hook(
             elif not ok:
                 c["check_failed"] = True
                 failed_cls.append(f"rp_{i}")
+            # Final safety guarantee for explicit max_words ceilings when ROUGE_EQUAL_CAPS=1:
+            # trim cleanly at a sentence boundary if the model still overshot after retry.
+            if eq_caps and hasattr(mod, "detect_constraints") and hasattr(mod, "trim_to_word_limit"):
+                for kind, n in mod.detect_constraints(txt):
+                    if kind == "max_words" and len(gen.response.split()) > n:
+                        trimmed = mod.trim_to_word_limit(gen.response, n)
+                        gen = GenerationResult(
+                            response=trimmed,
+                            input_tokens=gen.input_tokens,
+                            generated_tokens=gen.generated_tokens,
+                            max_tokens_used=gen.max_tokens_used,
+                            context_size=gen.context_size,
+                            timings=gen.timings,
+                        )
+                        break
         results_by_idx[i] = _task_from_generation(node_id=f"rp_{i}", instruction=txt, resolved_via="leaf", generation=gen, engine=eng)
     tasks = [results_by_idx[i] for i in range(len(clauses))]
     if _switch("ROUGE_JOIN_TEMPLATE", default_on=False):

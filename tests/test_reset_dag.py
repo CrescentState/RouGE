@@ -236,6 +236,21 @@ def test_equal_caps_and_general_length_constraints(monkeypatch) -> None:
     assert "approximately 1500 words" in rpb.constraint_hint("Write a detailed story with 1500 words")
     assert rpb.detect_constraints("Summarize in at most 120 words") == [("max_words", 120)]
     assert "at most 120 words" in rpb.constraint_hint("Summarize in at most 120 words")
+    for ceiling_prompt, exp_n in [
+        ("Write a story under 500 words", 500),
+        ("Write a story in only 500 words", 500),
+        ("Write a story, 500 words only", 500),
+        ("Write a story 500 words max", 500),
+        ("Write a story 300 words or fewer", 300),
+        ("Write a story below 250 words", 250),
+        ("Write a story no more than 150 words", 150),
+    ]:
+        assert rpb.detect_constraints(ceiling_prompt) == [("max_words", exp_n)], ceiling_prompt
+
+    long_prose = "First sentence has five words. Second sentence also has five. Third sentence pushes way past ten words right here."
+    trimmed = rpb.trim_to_word_limit(long_prose, 12)
+    assert len(trimmed.split()) <= 12
+    assert trimmed.endswith(".")
 
     sp = rpb.slim_leaf_system_prompt("creative", "Write a detailed story with 1500 words")
     assert "180-260" not in sp

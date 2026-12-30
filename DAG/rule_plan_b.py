@@ -885,11 +885,17 @@ def detect_constraints(text: str) -> list[tuple[str, int]]:
             raw_num = m_w.group(1).replace(",", "")
             n = int(raw_num) if raw_num.isdigit() else _parse_num(raw_num)
             if n and n > 0:
+                num_esc = re.escape(m_w.group(1))
                 is_ceiling = bool(
                     re.search(
-                        r"\b(?:at\s+most|under|max(?:imum)?|no\s+more\s+than|up\s+to|within|less\s+than)\s+"
-                        + re.escape(m_w.group(1))
-                        + r"[\s-]+words?\b",
+                        r"\b(?:at\s+most|under|below|only|just|strictly|max(?:imum)?|limit(?:ed)?\s+to|"
+                        r"no\s+more\s+than|not\s+(?:exceed(?:ing)?|more\s+than)|up\s+to|within|"
+                        r"less\s+than|fewer\s+than)\s+(?:under\s+|below\s+|at\s+most\s+)?"
+                        + num_esc
+                        + r"[\s-]+words?\b"
+                        r"|\b"
+                        + num_esc
+                        + r"[\s-]+words?\s+(?:only|max(?:imum)?|or\s+(?:less|fewer))\b",
                         text,
                         re.IGNORECASE,
                     )
@@ -934,9 +940,9 @@ def constraint_hint(text: str, *, stronger: bool = False) -> str:
                 )
         elif kind == "max_words":
             hints.append(
-                f"IMPORTANT: Do NOT exceed {n} words."
+                f"IMPORTANT: Do NOT exceed {n} words. Finish cleanly before reaching {n} words."
                 if stronger
-                else f"Use at most {n} words."
+                else f"Use strictly at most {n} words."
             )
         elif kind == "target_words":
             hints.append(
@@ -993,6 +999,21 @@ def is_meta_text(instruction: str, output: str) -> bool:
         if overlap > 0.60 and not looks_like_code(out):
             return True
     return False
+
+
+def trim_to_word_limit(text: str, max_words: int) -> str:
+    """Trim prose cleanly at a sentence boundary so total word count <= max_words."""
+    if max_words <= 0 or not text:
+        return text
+    words = text.split()
+    if len(words) <= max_words:
+        return text
+    # Try cutting at the last sentence boundary that fits inside max_words
+    head = " ".join(words[:max_words])
+    m = list(re.finditer(r"[.!?]+(?:[\"'”’\)]*)(?=\s|$)", head))
+    if m and m[-1].end() > len(head) // 3:
+        return head[: m[-1].end()].strip()
+    return head.rstrip(",;: ") + "."
 
 
 def _strip_code_fences(text: str) -> str:
