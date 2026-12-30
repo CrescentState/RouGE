@@ -861,10 +861,10 @@
       "task_types": [
         "summarization",
         "unknown",
-        "unknown",
+        "summarization",
         "summarization",
         "unknown",
-        "unknown",
+        "creative_writing",
         "summarization",
         "unknown",
         "unknown",
@@ -903,9 +903,9 @@
     }
   },
   "_meta": {
-    "reason": "initial baseline on test-v2",
-    "commit": "6894420",
-    "updated_at": "2026-12-17T03:33:34.314329+00:00",
+    "reason": "Enrich prototype_bank.json from 64 to 96 balanced anchors per class (SEG-2 clause labels only; frozen section unchanged)",
+    "commit": "f4a8305",
+    "updated_at": "2026-12-30T00:29:43.672528+00:00",
     "flags_off": true,
     "prompt_count": 46
   }
