@@ -392,6 +392,10 @@ def generate(
         payload["temperature"] = effective_temperature
     if effective_seed is not None:
         payload["seed"] = effective_seed
+    elif effective_temperature is not None and effective_temperature > 0:
+        import random
+
+        payload["seed"] = random.randint(1, 2**31 - 1)
     if min_tokens > 0:
         payload["min_tokens"] = min_tokens
     env_reset_cache = os.getenv("ROUGE_RESET_CACHE", "").strip().lower() in {

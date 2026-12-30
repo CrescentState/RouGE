@@ -7,9 +7,11 @@ import re
 
 import streamlit as st
 
-# Keep UI comparisons reproducible by default (matches benchmark temp=0, seed=0, cold KV cache).
+# Keep UI comparisons reproducible by default (temp=0, seed=0, cold KV cache),
+# but do not force seed=0 when the user explicitly raises ROUGE_TEMPERATURE.
 os.environ.setdefault("ROUGE_TEMPERATURE", "0")
-os.environ.setdefault("ROUGE_SEED", "0")
+if os.environ["ROUGE_TEMPERATURE"].strip() in {"0", "0.0"}:
+    os.environ.setdefault("ROUGE_SEED", "0")
 os.environ.setdefault("ROUGE_RESET_CACHE", "1")
 
 from benchmark import (
@@ -344,7 +346,7 @@ st.markdown(
     f"**Hardware Status:** NVIDIA GPU | "
     f"**Free VRAM:** {_vram_text} | "
     f"**Context:** `{CONTEXT_SIZE} tokens` | "
-    f"**Sampling:** `temp={os.environ['ROUGE_TEMPERATURE']}, seed={os.environ['ROUGE_SEED']}` | "
+    f"**Sampling:** `temp={os.environ['ROUGE_TEMPERATURE']}, seed={os.environ.get('ROUGE_SEED', 'random')}` | "
     f"**Reset KV cache:** `{os.environ['ROUGE_RESET_CACHE']}`"
 )
 st.divider()
